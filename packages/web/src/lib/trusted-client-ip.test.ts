@@ -24,8 +24,17 @@ describe("trustedClientIp", () => {
     expect(trustedClientIp(request)).toBe("198.51.100.2");
   });
 
+  it("reads X-Forwarded-For elsewhere only when a self-hosted proxy is trusted", () => {
+    vi.stubEnv("VERCEL", "");
+    vi.stubEnv("TRUST_X_FORWARDED_FOR", "true");
+    expect(trustedClientIp(new Request("https://app.example", { headers: HEADERS }))).toBe(
+      "192.0.2.3"
+    );
+  });
+
   it("vouches for nothing elsewhere", () => {
     vi.stubEnv("VERCEL", "");
+    vi.stubEnv("TRUST_X_FORWARDED_FOR", "");
     expect(trustedClientIp(new Request("https://app.example", { headers: HEADERS }))).toBeNull();
   });
 });

@@ -627,9 +627,11 @@ tokens, not only `/mcp`.
 - **Abuse limits.** The consent page cannot be framed (`frame-ancestors 'none'`), approving requires
   same-origin Fetch Metadata, sign-in returns only to same-origin paths (checked after the path is
   normalised), and the token endpoint is rate-limited per client address as the hosting platform
-  reports it (Vercel's or Cloudflare's own header), per web instance; a self-hosted web app, whose
-  proxy headers cannot be trusted, is not limited. A replayed code is logged (`oauth.code_replayed`)
-  and its token's revocation audited with reason `oauth_code_replayed`.
+  reports it (Vercel's or Cloudflare's own header, or `X-Forwarded-For` where the deployment sets
+  `TRUST_X_FORWARDED_FOR=true` because its own proxy overwrites it, as the AWS container's does),
+  per web instance; a self-hosted web app without that setting vouches for no address and is not
+  limited. A replayed code is logged (`oauth.code_replayed`) and its token's revocation audited with
+  reason `oauth_code_replayed`.
 
 ## Suspension
 

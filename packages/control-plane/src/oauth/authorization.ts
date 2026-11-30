@@ -36,7 +36,11 @@ import {
 } from "../auth/personal-access-token-issuance";
 import { OAuthAuthorizationCodeStore } from "../db/oauth-authorization-codes";
 import { PersonalAccessTokenPolicyStore } from "../db/personal-access-token-policy";
-import { PersonalAccessTokenStore, type OwnedToken } from "../db/personal-access-tokens";
+import {
+  PersonalAccessTokenStore,
+  revokedOnIssueTo,
+  type OwnedToken,
+} from "../db/personal-access-tokens";
 import type { SqlDatabase } from "../db/sql-database";
 import { MS_PER_DAY } from "../db/utc-day";
 import {
@@ -234,48 +238,32 @@ function tokenName(clientId: string, clientName: string | null): string {
 
 /**
  * How long after `/mcp` asks a client to step up the sign-in that follows replaces the token it
- * asked about (when only one was asked; see `ClientTokens.stepUp`). Long enough for the user to read the consent page; short enough that a later,
- * unrelated sign-in from the same client replaces nothing.
+ * asked about (when only one was asked; see `stepUpReplacement`). Long enough for the user to read
+ * the consent page; short enough that a later, unrelated sign-in from the same client replaces
+ * nothing.
  */
 export const STEP_UP_REPLACEMENT_WINDOW_MS = 15 * 60 * 1000;
 
-/** The user's tokens as a new sign-in from a client sees them, read in one snapshot. */
-interface ClientTokens {
-  /**
-   * The token a step-up from this client replaces: the one live token of the client's that
-   * `/mcp` asked to step up within the window. OAuth carries nothing from the challenge to the
-   * sign-in it starts, so when two or more were asked (two devices refused at once), which one is
-   * signing in is unknown, and none is replaced.
-   */
-  readonly stepUp: OwnedToken | null;
-  /** The client's tokens past their effective expiry: pruned when the new token is issued. */
-  readonly expiredIds: string[];
-  /** Every token the user holds, in the same snapshot. */
-  readonly held: number;
-}
-
-async function clientTokens(
-  db: SqlDatabase,
-  userId: string,
+/**
+ * The token a step-up from this client replaces: the one live token of the client's that `/mcp`
+ * asked to step up within the window. OAuth carries nothing from the challenge to the sign-in it
+ * starts, so when two or more were asked (two devices refused at once), which one is signing in is
+ * unknown, and none is replaced.
+ */
+function stepUpReplacement(
+  owned: readonly OwnedToken[],
   clientId: string,
   policy: PersonalAccessTokenPolicySnapshot,
   now: number
-): Promise<ClientTokens> {
-  const owned = await new PersonalAccessTokenStore(db).listOwned(userId);
-  const fromClient = owned.filter((token) => token.oauthClientId === clientId);
-  const live = fromClient.filter(
-    (token) => personalAccessTokenEffectiveExpiry(token, policy) > now
-  );
-  const asked = live.filter(
+): OwnedToken | null {
+  const asked = owned.filter(
     (token) =>
+      token.oauthClientId === clientId &&
+      personalAccessTokenEffectiveExpiry(token, policy) > now &&
       token.stepUpRequestedAt !== null &&
       now - token.stepUpRequestedAt <= STEP_UP_REPLACEMENT_WINDOW_MS
   );
-  return {
-    stepUp: asked.length === 1 ? asked[0] : null,
-    expiredIds: fromClient.filter((token) => !live.includes(token)).map((token) => token.id),
-    held: owned.length,
-  };
+  return asked.length === 1 ? asked[0] : null;
 }
 
 /** Whether a grant writes: only then is it a step-up that replaces the token that asked for it. */
@@ -294,9 +282,8 @@ export async function describeAuthorizationRequest(
   const verification = await verifyRequest(params, user, env, db, fetcher);
   if (verification.kind !== "verified") return verification;
   const { request } = verification;
-  const { stepUp: replaces } = await clientTokens(
-    db,
-    user.userId,
+  const replaces = stepUpReplacement(
+    await new PersonalAccessTokenStore(db).listOwned(user.userId),
     request.clientId,
     request.policy,
     Date.now()
@@ -380,13 +367,11 @@ export async function approveAuthorizationRequest(
   if (refusal) return { kind: "refused", refusal };
 
   const now = Date.now();
-  const {
-    stepUp,
-    expiredIds,
-    held: holding,
-  } = await clientTokens(db, user.userId, request.clientId, request.policy, now);
+  const owned = await new PersonalAccessTokenStore(db).listOwned(user.userId);
   // A grant of reads alone is not a step-up, even on the sign-in a challenge started.
-  const replaces = writes(input.permissions) ? (stepUp?.id ?? null) : null;
+  const replaces = writes(input.permissions)
+    ? (stepUpReplacement(owned, request.clientId, request.policy, now)?.id ?? null)
+    : null;
   if (input.replacesTokenId !== replaces) {
     return {
       kind: "refused",
@@ -400,8 +385,14 @@ export async function approveAuthorizationRequest(
       },
     };
   }
-  // What issue revokes does not count, and both come from one snapshot of the user's tokens.
-  const held = holding - (replaces === null ? 0 : 1) - expiredIds.length;
+  // What the issue will revoke does not count, judged from the same snapshot of the user's tokens.
+  const revoked = revokedOnIssueTo(
+    owned,
+    { clientId: request.clientId, replacesTokenId: replaces },
+    request.policy,
+    now
+  );
+  const held = owned.length - (revoked.replaced === null ? 0 : 1) - revoked.expired.length;
   if (held >= PERSONAL_ACCESS_TOKEN_MAX_PER_USER) {
     return { kind: "refused", refusal: TOKEN_LIMIT_REACHED };
   }
@@ -518,8 +509,7 @@ export async function exchangeAuthorizationCode(
   if (availableOAuthEndpoints(env, policy) === null) {
     return tokenError("invalid_grant", "Signing in apps is turned off for this workspace");
   }
-  const { expiredIds } = await clientTokens(db, code.userId, code.clientId, policy, now);
-  const result = await new PersonalAccessTokenStore(db).issue({
+  const result = await new PersonalAccessTokenStore(db).issueForAuthorizationCode({
     userId: code.userId,
     name: code.tokenName,
     permissions: code.permissions,
@@ -527,12 +517,10 @@ export async function exchangeAuthorizationCode(
     now,
     requestId,
     policyRevision: code.policyRevision,
-    oauth: {
-      clientId: code.clientId,
-      codeHash,
-      replacesTokenId: code.replacesTokenId,
-      expiredTokenIds: expiredIds,
-    },
+    policy,
+    clientId: code.clientId,
+    codeHash,
+    replacesTokenId: code.replacesTokenId,
   });
   switch (result.kind) {
     case "issued":

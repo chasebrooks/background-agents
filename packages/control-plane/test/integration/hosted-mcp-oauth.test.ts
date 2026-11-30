@@ -18,6 +18,7 @@ import type { PersonalAccessTokenPolicy } from "@open-inspect/shared/types/perso
 import { hashToken } from "../../src/auth/crypto";
 import { OAuthAuthorizationCodeStore } from "../../src/db/oauth-authorization-codes";
 import { AutomationStore } from "../../src/db/automation-store";
+import { PersonalAccessTokenPolicyStore } from "../../src/db/personal-access-token-policy";
 import { PersonalAccessTokenStore } from "../../src/db/personal-access-tokens";
 import { STEP_UP_REPLACEMENT_WINDOW_MS } from "../../src/oauth/authorization";
 import { s256CodeChallenge } from "../../src/oauth/pkce";
@@ -235,6 +236,11 @@ async function tokenRows(userId = OWNER) {
     .bind(userId)
     .all<{ id: string; name: string; oauth_client_id: string | null }>();
   return results;
+}
+
+/** The API policy as it stands, which an issue for an authorization code is checked against. */
+function currentPolicy() {
+  return new PersonalAccessTokenPolicyStore(env.DB).get();
 }
 
 /** The row id of a token just issued, found by the token itself, never by position. */
@@ -551,7 +557,7 @@ describe("OAuth sign-in", () => {
       kind: "replayed",
       issuedTokenId: null,
     });
-    const issued = await new PersonalAccessTokenStore(env.DB).issue({
+    const issued = await new PersonalAccessTokenStore(env.DB).issueForAuthorizationCode({
       userId: OWNER,
       name: "late",
       permissions: first.code.permissions,
@@ -559,7 +565,10 @@ describe("OAuth sign-in", () => {
       now: Date.now(),
       requestId: "integration",
       policyRevision: first.code.policyRevision,
-      oauth: { clientId: CLAUDE, codeHash, replacesTokenId: null, expiredTokenIds: [] },
+      policy: await currentPolicy(),
+      clientId: CLAUDE,
+      codeHash,
+      replacesTokenId: null,
     });
     expect(issued.kind).toBe("code_unavailable");
     expect(await tokenRows()).toEqual([]);
@@ -1055,19 +1064,19 @@ describe("OAuth step-up", () => {
     for (const target of [pastedRow.id, otherRow.id]) {
       const { request } = await authorizationRequest();
       const code = await approvedCode(request);
-      const issued = await store.issue({
+      const policy = await currentPolicy();
+      const issued = await store.issueForAuthorizationCode({
         userId: OWNER,
         name: "step-up",
         permissions: ["sessions.read"],
         expiresAt: Date.now() + 60_000,
         now: Date.now(),
         requestId: "integration",
-        oauth: {
-          clientId: CLAUDE,
-          codeHash: await hashToken(code),
-          replacesTokenId: target,
-          expiredTokenIds: [],
-        },
+        policyRevision: policy.revision,
+        policy,
+        clientId: CLAUDE,
+        codeHash: await hashToken(code),
+        replacesTokenId: target,
       });
       expect(issued.kind).toBe("issued");
     }
@@ -1095,19 +1104,19 @@ describe("OAuth step-up", () => {
     )
       .bind(codeHash, OWNER, CLAUDE, CLAUDE_CALLBACK, RESOURCE, Date.now(), Date.now() + 60_000)
       .run();
-    const issued = await new PersonalAccessTokenStore(env.DB).issue({
+    const policy = await currentPolicy();
+    const issued = await new PersonalAccessTokenStore(env.DB).issueForAuthorizationCode({
       userId: OWNER,
       name: "step-up",
       permissions: ["sessions.read"],
       expiresAt: Date.now() + 60_000,
       now: Date.now(),
       requestId: "integration",
-      oauth: {
-        clientId: CLAUDE,
-        codeHash,
-        replacesTokenId: await rowIdOf(settings),
-        expiredTokenIds: [],
-      },
+      policyRevision: policy.revision,
+      policy,
+      clientId: CLAUDE,
+      codeHash,
+      replacesTokenId: await rowIdOf(settings),
     });
     // The Settings token is not the client's to replace, so it still counts, and stays.
     expect(issued.kind).toBe("limit_reached");

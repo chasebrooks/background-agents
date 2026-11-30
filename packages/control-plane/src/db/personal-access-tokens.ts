@@ -16,8 +16,10 @@ import {
   PERSONAL_ACCESS_TOKEN_MAX_PER_USER,
   PERSONAL_ACCESS_TOKEN_PREFIX,
   PERSONAL_ACCESS_TOKEN_RANDOM_BYTES,
+  personalAccessTokenEffectiveExpiry,
   type CreatedPersonalAccessToken,
   type PersonalAccessToken,
+  type PersonalAccessTokenPolicy,
   type WorkspacePersonalAccessToken,
 } from "@open-inspect/shared/types/personal-access-tokens";
 import { generateId, hashToken } from "../auth/crypto";
@@ -41,27 +43,6 @@ export interface PersonalAccessTokenCredential {
   readonly grant: readonly PermissionId[];
   /** The OAuth client the token was issued to through sign-in; null for one made in Settings. */
   readonly oauthClientId: string | null;
-}
-
-/** What makes an issue an OAuth token exchange: the client, the code, and any token it replaces. */
-export interface OAuthIssuance {
-  /** The client the token is issued to; recorded on the token. */
-  readonly clientId: string;
-  /**
-   * The hash of the authorization code being exchanged. The token is issued only while that code
-   * has issued nothing and has not been replayed, and the code then records the token.
-   */
-  readonly codeHash: string;
-  /**
-   * An earlier token of the same owner and client to revoke in the same transaction, on step-up.
-   * It is revoked only if the new token is issued, and does not count against the per-user cap.
-   */
-  readonly replacesTokenId: string | null;
-  /**
-   * The owner's expired tokens from the same client, deleted before the new one is counted, so
-   * a client that signs in again every time its token expires never fills the per-user cap.
-   */
-  readonly expiredTokenIds: readonly string[];
 }
 
 /** One of an owner's tokens with what OAuth sign-in needs: its client and any step-up mark. */
@@ -89,21 +70,58 @@ export interface IssuePersonalAccessTokenInput {
    * token the new policy forbids.
    */
   readonly policyRevision?: number;
-  /**
-   * Set for a token issued through OAuth sign-in. Such a token is also issued only while its owner
-   * is not suspended.
-   */
-  readonly oauth?: OAuthIssuance;
 }
 
 export type IssuePersonalAccessTokenResult =
   | { kind: "issued"; token: CreatedPersonalAccessToken }
   | { kind: "limit_reached" }
-  | { kind: "policy_changed" }
-  /** OAuth only: the code has already issued a token, or was replayed. */
+  | { kind: "policy_changed" };
+
+/** A token issued to an OAuth client in exchange for an authorization code. */
+export interface IssueForAuthorizationCodeInput extends IssuePersonalAccessTokenInput {
+  readonly policyRevision: number;
+  /** The policy now, which decides which of the client's tokens have expired. */
+  readonly policy: PersonalAccessTokenPolicy;
+  /** The client the token is issued to; recorded on the token. */
+  readonly clientId: string;
+  /**
+   * The hash of the authorization code being exchanged. The token is issued only while that code
+   * has issued nothing and has not been replayed, and the code then records the token.
+   */
+  readonly codeHash: string;
+  /** The token of the same owner and client this issue replaces on step-up, if any. */
+  readonly replacesTokenId: string | null;
+}
+
+export type IssueForAuthorizationCodeResult =
+  | IssuePersonalAccessTokenResult
+  /** The code has already issued a token, or was replayed. */
   | { kind: "code_unavailable" }
-  /** OAuth only: the owner is suspended. */
+  /** The owner is suspended. */
   | { kind: "user_inactive" };
+
+/**
+ * What issuing a client a token revokes, from one snapshot of the owner's tokens: the client's
+ * token it replaces on step-up, and the client's tokens past their effective expiry, so a client
+ * that signs in again every time its token expires never fills the per-user cap. Only the
+ * client's own tokens are ever revoked: an id naming a Settings token, another client's, or
+ * another owner's, replaces nothing. What is revoked does not count against the cap.
+ */
+export function revokedOnIssueTo(
+  owned: readonly OwnedToken[],
+  issue: { clientId: string; replacesTokenId: string | null },
+  policy: PersonalAccessTokenPolicy,
+  now: number
+): { replaced: OwnedToken | null; expired: OwnedToken[] } {
+  const fromClient = owned.filter((token) => token.oauthClientId === issue.clientId);
+  const replaced = fromClient.find((token) => token.id === issue.replacesTokenId) ?? null;
+  return {
+    replaced,
+    expired: fromClient.filter(
+      (token) => token !== replaced && personalAccessTokenEffectiveExpiry(token, policy) <= now
+    ),
+  };
+}
 
 export interface RevokePersonalAccessTokenInput {
   /** The token's owner; a token id alone never selects another user's token. */
@@ -186,6 +204,39 @@ function auditSnapshot(token: PersonalAccessToken, oauthClientId: string | null 
   };
 }
 
+/** A new token's plaintext, its stored hash, and how it is listed. */
+async function newToken(
+  input: IssuePersonalAccessTokenInput
+): Promise<{ token: CreatedPersonalAccessToken; tokenHash: string }> {
+  const plaintext = `${PERSONAL_ACCESS_TOKEN_PREFIX}${generateId(PERSONAL_ACCESS_TOKEN_RANDOM_BYTES)}`;
+  return {
+    token: {
+      id: generateId(),
+      name: input.name,
+      displayPrefix: personalAccessTokenDisplayPrefix(plaintext),
+      permissions: canonicalGrant(input.permissions),
+      createdAt: input.now,
+      lastUsedAt: null,
+      expiresAt: input.expiresAt,
+      token: plaintext,
+    },
+    tokenHash: await hashToken(plaintext),
+  };
+}
+
+/** A new token's row values, in the column order both inserts name them. */
+function tokenColumns(token: CreatedPersonalAccessToken, userId: string, tokenHash: string) {
+  return [
+    token.id,
+    userId,
+    token.name,
+    tokenHash,
+    token.displayPrefix,
+    token.createdAt,
+    token.expiresAt,
+  ] as const;
+}
+
 /** Passes revoke-all makes before reporting that the member is still issuing tokens. */
 const REVOKE_ALL_MAX_PASSES = 5;
 
@@ -198,34 +249,7 @@ export class PersonalAccessTokenStore {
    * together or not at all.
    */
   async issue(input: IssuePersonalAccessTokenInput): Promise<IssuePersonalAccessTokenResult> {
-    const plaintext = `${PERSONAL_ACCESS_TOKEN_PREFIX}${generateId(PERSONAL_ACCESS_TOKEN_RANDOM_BYTES)}`;
-    const token: CreatedPersonalAccessToken = {
-      id: generateId(),
-      name: input.name,
-      displayPrefix: personalAccessTokenDisplayPrefix(plaintext),
-      permissions: canonicalGrant(input.permissions),
-      createdAt: input.now,
-      lastUsedAt: null,
-      expiresAt: input.expiresAt,
-      token: plaintext,
-    };
-
-    const oauth = input.oauth;
-    // The owner's tokens from the issuing client, as they stand now. Only these may be replaced
-    // or pruned: an id naming a Settings token, another client's, or another owner's, is ignored,
-    // so it neither escapes the cap nor gets a revocation recorded.
-    const clientTokens =
-      oauth === undefined
-        ? []
-        : (await this.listOwned(input.userId)).filter(
-            (owned) => owned.oauthClientId === oauth.clientId
-          );
-    const replaced = clientTokens.find((owned) => owned.id === oauth?.replacesTokenId) ?? null;
-    const expired = clientTokens.filter((owned) => oauth?.expiredTokenIds.includes(owned.id));
-    // What the insert leaves out of the cap: what this issue revokes, if it inserts.
-    const uncounted = [...(replaced ? [replaced.id] : []), ...expired.map((owned) => owned.id)];
-    const uncountedGuard =
-      uncounted.length === 0 ? "" : ` AND id NOT IN (${uncounted.map(() => "?").join(", ")})`;
+    const { token, tokenHash } = await newToken(input);
     const policyGuard =
       input.policyRevision === undefined
         ? ""
@@ -233,15 +257,57 @@ export class PersonalAccessTokenStore {
              AND EXISTS (
                SELECT 1 FROM workspace_personal_access_token_policy WHERE id = 1 AND revision = ?
              )`;
-    const oauthGuard =
-      oauth === undefined
-        ? ""
-        : `
-             AND EXISTS (
-               SELECT 1 FROM oauth_authorization_codes
-                WHERE code_hash = ? AND replayed_at IS NULL AND issued_token_id IS NULL
-             )
-             AND EXISTS (SELECT 1 FROM users WHERE id = ? AND suspended_at IS NULL)`;
+    const statements = await this.db.batch([
+      this.db
+        .prepare(
+          `INSERT INTO personal_access_tokens
+             (id, user_id, name, token_hash, display_prefix, created_at, last_used_at, expires_at)
+           SELECT ?, ?, ?, ?, ?, ?, NULL, ?
+           WHERE (SELECT COUNT(*) FROM personal_access_tokens WHERE user_id = ?) < ?${policyGuard}`
+        )
+        .bind(
+          ...tokenColumns(token, input.userId, tokenHash),
+          input.userId,
+          PERSONAL_ACCESS_TOKEN_MAX_PER_USER,
+          ...(input.policyRevision === undefined ? [] : [input.policyRevision])
+        ),
+      ...this.bindIssued(token, input, null),
+      // Read in the same transaction, to tell a moved policy from the limit when nothing inserts.
+      this.db.prepare("SELECT revision FROM workspace_personal_access_token_policy WHERE id = 1"),
+    ]);
+    const [inserted] = statements;
+    if (inserted.meta.changes === 1) return { kind: "issued", token };
+    const [policy] = statements[statements.length - 1].results as { revision: number }[];
+    return input.policyRevision !== undefined && policy?.revision !== input.policyRevision
+      ? { kind: "policy_changed" }
+      : { kind: "limit_reached" };
+  }
+
+  /**
+   * Issues a token to an OAuth client in exchange for an authorization code, under the same cap and
+   * policy revision check as `issue`, and only while the code is unspent and its owner is not
+   * suspended. In the same transaction, and only if the token is issued, it revokes what
+   * `revokedOnIssueTo` names, each with its audit event, and records the token on the code.
+   */
+  async issueForAuthorizationCode(
+    input: IssueForAuthorizationCodeInput
+  ): Promise<IssueForAuthorizationCodeResult> {
+    const { token, tokenHash } = await newToken(input);
+    const { replaced, expired } = revokedOnIssueTo(
+      await this.listOwned(input.userId),
+      input,
+      input.policy,
+      input.now
+    );
+    const revocations: (readonly [OwnedToken, TokenRevocationReason])[] = [
+      ...(replaced === null ? [] : [[replaced, "oauth_step_up_replaced"] as const]),
+      ...expired.map((owned) => [owned, "oauth_expired_pruned"] as const),
+    ];
+    // What this issue revokes, if it inserts, is left out of the cap.
+    const uncounted = revocations.map(([revoked]) => revoked.id);
+    const uncountedGuard =
+      uncounted.length === 0 ? "" : ` AND id NOT IN (${uncounted.map(() => "?").join(", ")})`;
+    const issued = "EXISTS (SELECT 1 FROM personal_access_tokens WHERE id = ?)";
     const statements = await this.db.batch([
       this.db
         .prepare(
@@ -250,23 +316,89 @@ export class PersonalAccessTokenStore {
               oauth_client_id)
            SELECT ?, ?, ?, ?, ?, ?, NULL, ?, ?
            WHERE (SELECT COUNT(*) FROM personal_access_tokens
-                   WHERE user_id = ?${uncountedGuard}) < ?${policyGuard}${oauthGuard}`
+                   WHERE user_id = ?${uncountedGuard}) < ?
+             AND EXISTS (
+               SELECT 1 FROM workspace_personal_access_token_policy WHERE id = 1 AND revision = ?
+             )
+             AND EXISTS (
+               SELECT 1 FROM oauth_authorization_codes
+                WHERE code_hash = ? AND replayed_at IS NULL AND issued_token_id IS NULL
+             )
+             AND EXISTS (SELECT 1 FROM users WHERE id = ? AND suspended_at IS NULL)`
         )
         .bind(
-          token.id,
-          input.userId,
-          token.name,
-          await hashToken(plaintext),
-          token.displayPrefix,
-          token.createdAt,
-          token.expiresAt,
-          oauth?.clientId ?? null,
+          ...tokenColumns(token, input.userId, tokenHash),
+          input.clientId,
           input.userId,
           ...uncounted,
           PERSONAL_ACCESS_TOKEN_MAX_PER_USER,
-          ...(input.policyRevision === undefined ? [] : [input.policyRevision]),
-          ...(oauth === undefined ? [] : [oauth.codeHash, input.userId])
+          input.policyRevision,
+          input.codeHash,
+          input.userId
         ),
+      ...this.bindIssued(token, input, input.clientId),
+      ...revocations.flatMap(([revoked, reason]) => [
+        this.bindAudit(
+          {
+            action: "personal_access_token.revoked",
+            tokenId: revoked.id,
+            ownerUserId: input.userId,
+            actorUserId: input.userId,
+            requestId: input.requestId,
+            now: input.now,
+            before: auditSnapshot(revoked, input.clientId),
+            after: {},
+            reason,
+          },
+          { onlyIfIssued: token.id }
+        ),
+        this.db
+          .prepare(
+            `DELETE FROM personal_access_tokens
+              WHERE id = ? AND user_id = ? AND oauth_client_id = ? AND ${issued}`
+          )
+          .bind(revoked.id, input.userId, input.clientId, token.id),
+      ]),
+      this.db
+        .prepare(
+          `UPDATE oauth_authorization_codes SET issued_token_id = ?
+            WHERE code_hash = ? AND ${issued}`
+        )
+        .bind(token.id, input.codeHash, token.id),
+      // Read in the same transaction, to say why nothing inserted.
+      this.db
+        .prepare(
+          `SELECT
+           (SELECT revision FROM workspace_personal_access_token_policy WHERE id = 1) AS revision,
+           (SELECT COUNT(*) FROM oauth_authorization_codes
+             WHERE code_hash = ? AND replayed_at IS NULL AND issued_token_id IS NULL) AS code_open,
+           (SELECT COUNT(*) FROM users WHERE id = ? AND suspended_at IS NULL) AS user_active`
+        )
+        .bind(input.codeHash, input.userId),
+    ]);
+    const [inserted] = statements;
+    if (inserted.meta.changes === 1) return { kind: "issued", token };
+    const [state] = statements[statements.length - 1].results as {
+      revision: number | null;
+      code_open: number;
+      user_active: number;
+    }[];
+    if (state.revision !== input.policyRevision) return { kind: "policy_changed" };
+    if (state.code_open === 0) return { kind: "code_unavailable" };
+    if (state.user_active === 0) return { kind: "user_inactive" };
+    return { kind: "limit_reached" };
+  }
+
+  /**
+   * What every issue writes after its insert, each only if the insert happened: the grant rows,
+   * and the creation's audit event.
+   */
+  private bindIssued(
+    token: CreatedPersonalAccessToken,
+    input: IssuePersonalAccessTokenInput,
+    oauthClientId: string | null
+  ): SqlStatement[] {
+    return [
       ...token.permissions.map((permission) =>
         this.db
           .prepare(
@@ -283,91 +415,14 @@ export class PersonalAccessTokenStore {
         requestId: input.requestId,
         now: input.now,
         before: {},
-        after: auditSnapshot(token, oauth?.clientId),
+        after: auditSnapshot(token, oauthClientId),
       }),
-      ...(oauth === undefined
-        ? []
-        : this.bindOAuthIssuance(oauth, token.id, input, replaced, expired)),
-      // Read in the same transaction, to tell a moved policy from the limit when nothing inserts.
-      this.db
-        .prepare(
-          `SELECT
-           (SELECT revision FROM workspace_personal_access_token_policy WHERE id = 1) AS revision,
-           (SELECT COUNT(*) FROM oauth_authorization_codes
-             WHERE code_hash = ? AND replayed_at IS NULL AND issued_token_id IS NULL) AS code_open,
-           (SELECT COUNT(*) FROM users WHERE id = ? AND suspended_at IS NULL) AS user_active,
-           (SELECT COUNT(*) FROM personal_access_tokens WHERE id = ?) AS issued`
-        )
-        .bind(oauth?.codeHash ?? null, input.userId, token.id),
-    ]);
-    const [state] = statements[statements.length - 1].results as {
-      revision: number | null;
-      code_open: number;
-      user_active: number;
-      issued: number;
-    }[];
-    if (state.issued === 1) return { kind: "issued", token };
-    if (input.policyRevision !== undefined && state.revision !== input.policyRevision) {
-      return { kind: "policy_changed" };
-    }
-    if (oauth !== undefined && state.code_open === 0) return { kind: "code_unavailable" };
-    if (oauth !== undefined && state.user_active === 0) return { kind: "user_inactive" };
-    return { kind: "limit_reached" };
-  }
-
-  /**
-   * The statements that finish an OAuth issue, each applied only if the token was inserted: revoke
-   * the token a step-up replaces and the client's expired tokens, each with its audit event, and
-   * record the new token on the code it was exchanged for. So an issue that fails (a moved policy,
-   * the cap, a spent code) revokes nothing.
-   */
-  private bindOAuthIssuance(
-    oauth: OAuthIssuance,
-    tokenId: string,
-    input: IssuePersonalAccessTokenInput,
-    replaced: PersonalAccessToken | null,
-    expired: readonly PersonalAccessToken[]
-  ): SqlStatement[] {
-    const issued = "EXISTS (SELECT 1 FROM personal_access_tokens WHERE id = ?)";
-    const revocations: (readonly [PersonalAccessToken, TokenRevocationReason])[] = [
-      ...(replaced === null ? [] : [[replaced, "oauth_step_up_replaced"] as const]),
-      ...expired.map((token) => [token, "oauth_expired_pruned"] as const),
-    ];
-    return [
-      ...revocations.flatMap(([revoked, reason]) => [
-        this.bindAudit(
-          {
-            action: "personal_access_token.revoked",
-            tokenId: revoked.id,
-            ownerUserId: input.userId,
-            actorUserId: input.userId,
-            requestId: input.requestId,
-            now: input.now,
-            before: auditSnapshot(revoked, oauth.clientId),
-            after: {},
-            reason,
-          },
-          { onlyIfIssued: tokenId }
-        ),
-        this.db
-          .prepare(
-            `DELETE FROM personal_access_tokens
-              WHERE id = ? AND user_id = ? AND oauth_client_id = ? AND ${issued}`
-          )
-          .bind(revoked.id, input.userId, oauth.clientId, tokenId),
-      ]),
-      this.db
-        .prepare(
-          `UPDATE oauth_authorization_codes SET issued_token_id = ?
-            WHERE code_hash = ? AND ${issued}`
-        )
-        .bind(tokenId, oauth.codeHash, tokenId),
     ];
   }
 
   /**
-   * One user's tokens with their OAuth client and step-up mark, read in one snapshot, so a count
-   * and what is subtracted from it describe the same moment.
+   * One user's tokens, newest first, with their grants, OAuth client, and step-up mark, read in
+   * one snapshot, so a count and what is subtracted from it describe the same moment.
    */
   async listOwned(userId: string): Promise<OwnedToken[]> {
     const [tokens, grants] = await this.db.batch([
@@ -380,7 +435,14 @@ export class PersonalAccessTokenStore {
             ORDER BY created_at DESC, id`
         )
         .bind(userId),
-      this.bindGrantsOf(userId),
+      this.db
+        .prepare(
+          `SELECT grant_row.token_id, grant_row.permission_id
+             FROM personal_access_token_permissions grant_row
+             JOIN personal_access_tokens token ON token.id = grant_row.token_id
+            WHERE token.user_id = ?`
+        )
+        .bind(userId),
     ]);
     const grantsById = grantsByToken(grants.results as GrantRow[]);
     return (
@@ -392,6 +454,19 @@ export class PersonalAccessTokenStore {
       ...toPersonalAccessToken(row, grantsById.get(row.id) ?? []),
       oauthClientId: row.oauth_client_id,
       stepUpRequestedAt: row.oauth_step_up_requested_at,
+    }));
+  }
+
+  /** One user's tokens, newest first, with their grants. Never includes a secret. */
+  async list(userId: string): Promise<PersonalAccessToken[]> {
+    return (await this.listOwned(userId)).map((owned) => ({
+      id: owned.id,
+      name: owned.name,
+      displayPrefix: owned.displayPrefix,
+      permissions: owned.permissions,
+      createdAt: owned.createdAt,
+      lastUsedAt: owned.lastUsedAt,
+      expiresAt: owned.expiresAt,
     }));
   }
 
@@ -408,37 +483,6 @@ export class PersonalAccessTokenStore {
       )
       .bind(at, tokenId)
       .run();
-  }
-
-  /** One user's tokens, newest first, with their grants. Never includes a secret. */
-  async list(userId: string): Promise<PersonalAccessToken[]> {
-    const [tokens, grants] = await this.db.batch([
-      this.db
-        .prepare(
-          `SELECT id, name, display_prefix, created_at, last_used_at, expires_at
-             FROM personal_access_tokens
-            WHERE user_id = ?
-            ORDER BY created_at DESC, id`
-        )
-        .bind(userId),
-      this.bindGrantsOf(userId),
-    ]);
-    const grantsById = grantsByToken(grants.results as GrantRow[]);
-    return (tokens.results as TokenRow[]).map((row) =>
-      toPersonalAccessToken(row, grantsById.get(row.id) ?? [])
-    );
-  }
-
-  /** The grant rows of every token one user holds. */
-  private bindGrantsOf(userId: string): SqlStatement {
-    return this.db
-      .prepare(
-        `SELECT grant_row.token_id, grant_row.permission_id
-           FROM personal_access_token_permissions grant_row
-           JOIN personal_access_tokens token ON token.id = grant_row.token_id
-          WHERE token.user_id = ?`
-      )
-      .bind(userId);
   }
 
   /**

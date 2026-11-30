@@ -47,7 +47,7 @@ import {
   type ClientMetadataFetch,
 } from "./client-metadata";
 import { createLogger } from "../logger";
-import { toolReadScopes } from "../mcp-tools/tools";
+import { TOOL_READ_SCOPES } from "../mcp-tools/permissions";
 import { isS256CodeChallenge, verifyS256CodeVerifier } from "./pkce";
 import { availableOAuthEndpoints, type OAuthEndpoints } from "./server";
 
@@ -194,7 +194,7 @@ async function verifyRequest(
   // tool that needs more tells the model so.
   const asked = scopeTokens(params.scope);
   // `grantable` holds every prerequisite of what it holds, so adding them keeps within it.
-  const toolReads = new Set(toolReadScopes());
+  const toolReads = new Set<PermissionId>(TOOL_READ_SCOPES);
   const readOnly = grantable.filter((permission) => toolReads.has(permission));
   let requested = withGrantPrerequisites(grantable.filter((permission) => asked.has(permission)));
   if (requested.length === 0) requested = readOnly;

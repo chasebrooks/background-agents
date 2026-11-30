@@ -1188,10 +1188,10 @@ describe("OAuth step-up", () => {
           Accept: "application/json, text/event-stream",
         },
         body: JSON.stringify({
-          ...envelope,
           id: 1,
           method: "tools/call",
           params: { name: "send_prompt", arguments: { session_id: sessionName, content: "x" } },
+          ...envelope,
         }),
       });
     const stampedAt = async () =>
@@ -1210,6 +1210,12 @@ describe("OAuth step-up", () => {
     const notTwo = await call({ jsonrpc: "1.0" });
     expect(notTwo.status).not.toBe(403);
     expect(await stampedAt()).toBeNull();
+    // Nor is a message whose id no MCP request may carry, or one without an id (a notification).
+    for (const id of [{}, null, 1.5, undefined]) {
+      const badId = await call({ jsonrpc: "2.0", id });
+      expect(badId.status, JSON.stringify(id)).not.toBe(403);
+      expect(await stampedAt()).toBeNull();
+    }
 
     const wellFormed = await call({ jsonrpc: "2.0" });
     expect(wellFormed.status).toBe(403);

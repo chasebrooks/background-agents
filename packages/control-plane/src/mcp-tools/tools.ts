@@ -42,10 +42,17 @@ import type {
   SendPromptRequest,
 } from "@open-inspect/shared/types/session-api";
 import { sessionVisibilitySchema } from "@open-inspect/shared/types/teams";
-import { PERMISSION_IDS, type PermissionId } from "@open-inspect/shared/rbac";
+import type { PermissionId } from "@open-inspect/shared/rbac";
 import type { PersonalAccessTokenGrantablePermission } from "@open-inspect/shared/types/personal-access-tokens";
 import { z } from "zod";
 import { ControlPlaneError, type ControlPlaneClient } from "./client";
+import {
+  automationTargetsSchema,
+  listed,
+  NO_FURTHER_NEEDS,
+  targetUse,
+  type ToolNeeds,
+} from "./permissions";
 
 /**
  * Page caps, matching what the control-plane handlers themselves enforce.
@@ -71,27 +78,22 @@ export interface ToolDefinition {
   name: string;
   title: string;
   description: string;
+  /** The permissions every call needs. */
+  scopes: readonly PersonalAccessTokenGrantablePermission[];
   /** The grant a token needs for this tool, as the tool description states it. */
   requires: string;
   /**
-   * The permissions a call with these arguments needs: what a client signed in with OAuth is asked
-   * to step up to when its token lacks them. Where `requires` offers alternatives that the
-   * arguments cannot decide (whose automation it is), this names the narrower one, and the route
-   * the tool calls names the other if it is the one needed.
+   * What a call with these arguments needs, looked up through `client` with the caller's own
+   * token, whose grant is `grant`: what a client signed in with OAuth is asked to step up to when
+   * its token lacks it. Null for arguments the tool refuses, which would fail whatever the token
+   * held. Where `requires` offers alternatives the call cannot decide (whose automation it is),
+   * this names the narrower one, and the route the tool calls names the other if it is needed.
    */
-  scopesFor(args: unknown): readonly PermissionId[];
-  /** Whether `args` are valid for this tool: a call that is not would fail whatever it held. */
-  acceptsArgs(args: unknown): boolean;
-  /**
-   * Permissions a call needs that only the control plane knows, looked up through `client` with
-   * the caller's own token, whose grant is `grant`: the use permission for the targets of an
-   * automation it triggers. When the token cannot look them up, `lookUp` names what would let it.
-   */
-  resolveScopes?(
+  needs(
     client: ControlPlaneClient,
     args: unknown,
     grant: readonly PermissionId[]
-  ): Promise<ResolvedScopes>;
+  ): Promise<ToolNeeds | null>;
   /** Drives the MCP `readOnlyHint`, a hint a client may use to decide what to prompt for. */
   readOnly: boolean;
   /**
@@ -105,37 +107,23 @@ export interface ToolDefinition {
   run(client: ControlPlaneClient, args: unknown): Promise<unknown>;
 }
 
-/**
- * What a lookup found a call needs (`needed`), or, when the token could not look, what would let
- * it (`lookUp`): asked for only if the user can grant it, so the next call can look and ask again.
- */
-export interface ResolvedScopes {
-  readonly needed: readonly PermissionId[];
-  readonly lookUp: readonly PermissionId[];
-}
-
-const NOTHING_RESOLVED: ResolvedScopes = { needed: [], lookUp: [] };
-
 /** A tool as it is written: its handler receives exactly what its schema produces. */
 interface ToolSpec<Shape extends z.ZodRawShape> extends Omit<
   ToolDefinition,
-  "inputSchema" | "run" | "scopesFor" | "requires" | "resolveScopes" | "acceptsArgs"
+  "inputSchema" | "run" | "requires" | "needs"
 > {
   inputSchema: Shape;
-  /** The permissions every call needs. `requires` is written from these. */
-  scopes: readonly PersonalAccessTokenGrantablePermission[];
   /** What else a call may need that the tool cannot know in advance, in words. */
   alternatives?: string;
-  /** Further permissions a call needs for targets the control plane must look up. */
-  resolveScopes?(
+  /**
+   * Further permissions a call needs for its targets: those its arguments name, or those the
+   * control plane must look up.
+   */
+  targetNeeds?(
     client: ControlPlaneClient,
     args: z.output<z.ZodObject<Shape>>,
     grant: readonly PermissionId[]
-  ): Promise<ResolvedScopes>;
-  /** Further permissions a call needs for the targets its arguments name. */
-  targetScopes?(
-    args: z.output<z.ZodObject<Shape>>
-  ): readonly PersonalAccessTokenGrantablePermission[];
+  ): ToolNeeds | Promise<ToolNeeds>;
   run(client: ControlPlaneClient, args: z.output<z.ZodObject<Shape>>): Promise<unknown>;
 }
 
@@ -143,66 +131,24 @@ interface ToolSpec<Shape extends z.ZodRawShape> extends Omit<
  * The one place a tool's argument type is erased for the registry. Parsing here rather than
  * trusting the caller keeps the handler's type true for every caller: the SDK validates first,
  * but a test or a future caller that does not still cannot hand the handler something else.
+ * `needs` parses once, and finds nothing needed of arguments that do not parse.
  */
 function defineTool<const Shape extends z.ZodRawShape>(spec: ToolSpec<Shape>): ToolDefinition {
   const schema = z.object(spec.inputSchema);
-  const { scopes, targetScopes, resolveScopes, alternatives, ...rest } = spec;
+  const { alternatives, targetNeeds, ...rest } = spec;
   return {
     ...rest,
-    ...(resolveScopes
-      ? {
-          resolveScopes: async (
-            client: ControlPlaneClient,
-            args: unknown,
-            grant: readonly PermissionId[]
-          ) => {
-            const parsed = schema.safeParse(args);
-            return parsed.success ? resolveScopes(client, parsed.data, grant) : NOTHING_RESOLVED;
-          },
-        }
-      : {}),
-    requires: alternatives ? `${listed(scopes)}, plus ${alternatives}` : listed(scopes),
-    acceptsArgs: (args) => schema.safeParse(args).success,
-    scopesFor: (args) => {
-      // Arguments that do not parse name no target; the call fails on them before any route.
-      const parsed = targetScopes ? schema.safeParse(args) : null;
-      return [...scopes, ...(parsed?.success ? targetScopes!(parsed.data) : [])];
+    requires: alternatives ? `${listed(spec.scopes)}, plus ${alternatives}` : listed(spec.scopes),
+    needs: async (client, args, grant) => {
+      const parsed = schema.safeParse(args);
+      if (!parsed.success) return null;
+      const further = targetNeeds
+        ? await targetNeeds(client, parsed.data, grant)
+        : NO_FURTHER_NEEDS;
+      return { needed: [...spec.scopes, ...further.needed], lookUp: further.lookUp };
     },
     run: async (client, args) => spec.run(client, schema.parse(args)),
   };
-}
-
-/** Permissions as a sentence lists them: `a`, `a and b`, `a, b, and c`. */
-function listed(permissions: readonly string[]): string {
-  if (permissions.length <= 2) return permissions.join(" and ");
-  return `${permissions.slice(0, -1).join(", ")}, and ${permissions.at(-1)}`;
-}
-
-/** The read permissions the tools use: what a client signing in with OAuth is first asked for. */
-export function toolReadScopes(): PermissionId[] {
-  const reads = new Set(
-    TOOLS.filter((tool) => tool.readOnly).flatMap((tool) => [...tool.scopesFor({})])
-  );
-  return PERMISSION_IDS.filter((permission) => reads.has(permission));
-}
-
-/** What step-up needs of an automation: whether it targets repositories, environments, or both. */
-const automationTargetsSchema = z.object({
-  automation: z.object({
-    repositories: z.array(z.unknown()),
-    environmentIds: z.array(z.string()),
-  }),
-});
-
-/** The permission a target needs: using a repository, or an environment. */
-function targetUse(target: {
-  repository: boolean;
-  environment: boolean;
-}): PersonalAccessTokenGrantablePermission[] {
-  return [
-    ...(target.repository ? (["repositories.use"] as const) : []),
-    ...(target.environment ? (["environments.use"] as const) : []),
-  ];
 }
 
 const sessionId = z
@@ -461,11 +407,13 @@ export const TOOLS: ToolDefinition[] = [
     name: "create_session",
     scopes: ["sessions.create", "sessions.read", "sessions.collaborate"],
     alternatives: "repositories.use or environments.use for its target",
-    targetScopes: (args) =>
-      targetUse({
+    targetNeeds: (_client, args) => ({
+      needed: targetUse({
         repository: args.repo_owner !== undefined,
         environment: args.environment_id !== undefined,
       }),
+      lookUp: [],
+    }),
     title: "Start a session",
     readOnly: false,
     description:
@@ -687,11 +635,13 @@ export const TOOLS: ToolDefinition[] = [
     name: "create_automation",
     scopes: ["automations.create", "sessions.create"],
     alternatives: "repositories.use or environments.use for its targets",
-    targetScopes: (args) =>
-      targetUse({
+    targetNeeds: (_client, args) => ({
+      needed: targetUse({
         repository: (args.repositories?.length ?? 0) > 0,
         environment: (args.environment_ids?.length ?? 0) > 0,
       }),
+      lookUp: [],
+    }),
     title: "Create an automation",
     readOnly: false,
     description:
@@ -837,10 +787,10 @@ export const TOOLS: ToolDefinition[] = [
   defineTool({
     name: "trigger_automation",
     scopes: ["automations.trigger.own", "sessions.create"],
-    resolveScopes: async (client, args, grant) => {
+    targetNeeds: async (client, args, grant) => {
       // Holding both use permissions, whatever the targets are, there is nothing to find out.
       if (grant.includes("repositories.use") && grant.includes("environments.use")) {
-        return NOTHING_RESOLVED;
+        return NO_FURTHER_NEEDS;
       }
       // Without automations.read the automation cannot be read, so ask for that; once granted,
       // the next call reads it and asks for the use permission its targets need.
@@ -851,7 +801,7 @@ export const TOOLS: ToolDefinition[] = [
         const found = automationTargetsSchema.safeParse(
           await client.get(`/automations/${encodeURIComponent(args.automation_id)}`)
         );
-        if (!found.success) return NOTHING_RESOLVED;
+        if (!found.success) return NO_FURTHER_NEEDS;
         const needed = targetUse({
           repository: found.data.automation.repositories.length > 0,
           environment: found.data.automation.environmentIds.length > 0,
@@ -859,7 +809,7 @@ export const TOOLS: ToolDefinition[] = [
         return { needed, lookUp: [] };
       } catch {
         // Not readable to this owner, or gone: the trigger route says so.
-        return NOTHING_RESOLVED;
+        return NO_FURTHER_NEEDS;
       }
     },
     alternatives:

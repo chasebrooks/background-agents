@@ -17,7 +17,7 @@ import {
 } from "@open-inspect/shared/types/personal-access-tokens";
 import type { PermissionId } from "@open-inspect/shared/rbac";
 import { parsePublicWebOrigin } from "../auth/user/runtime";
-import { toolReadScopes } from "../mcp-tools/tools";
+import { TOOL_READ_SCOPES } from "../mcp-tools/permissions";
 import type { Env } from "../types";
 
 /** Where the protected resource metadata for `/mcp` is served, relative to the control plane. */
@@ -100,7 +100,7 @@ function supportedScopes(policy: PersonalAccessTokenPolicy): PermissionId[] {
  * it by step-up.
  */
 export function readOnlyScopes(policy: PersonalAccessTokenPolicy): PermissionId[] {
-  const toolReads = new Set(toolReadScopes());
+  const toolReads = new Set<PermissionId>(TOOL_READ_SCOPES);
   return supportedScopes(policy).filter((permission) => toolReads.has(permission));
 }
 

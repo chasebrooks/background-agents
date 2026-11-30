@@ -614,9 +614,9 @@ tokens, not only `/mcp`.
   automation's target use permission, looked up with the caller's token; a token that cannot read
   the automation is asked for `automations.read` (when the member can grant it), so the next call
   can look and ask for the use permission. Arguments the tool would refuse are never challenged, and
-  only a JSON-RPC 2.0 `tools/call` is examined. The client's expired tokens are deleted when it is
-  issued a new one, so they never fill the per-user cap; that pruning happens only if the new token
-  is issued.
+  only a JSON-RPC 2.0 `tools/call` request with a string or integer id is examined. The client's
+  expired tokens are deleted when it is issued a new one, so they never fill the per-user cap; that
+  pruning happens only if the new token is issued.
 - **Off switch.** Turning MCP clients off refuses `/mcp`, OAuth sign-in, and every token issued
   through sign-in, on every route. Tokens members made in Settings keep working with the API.
 - **Abuse limits.** The consent page cannot be framed (`frame-ancestors 'none'`), approving requires

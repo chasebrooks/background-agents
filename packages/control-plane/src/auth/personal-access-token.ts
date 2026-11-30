@@ -12,6 +12,7 @@ import {
   PERSONAL_ACCESS_TOKEN_PREFIX,
   personalAccessTokenEffectiveExpiry,
   personalAccessTokenOAuthClientIds,
+  personalAccessTokenOAuthSignInEnabled,
   personalAccessTokenPolicyAllows,
   type PersonalAccessTokenPolicy,
 } from "@open-inspect/shared/types/personal-access-tokens";
@@ -51,7 +52,7 @@ export type PersonalAccessTokenAuthentication =
   | { kind: "rejected" }
   /**
    * The workspace policy has turned tokens off, or, for a token issued to an app through OAuth
-   * sign-in, turned MCP clients off (`scope: "oauth"`) or no longer lists the app
+   * sign-in, turned OAuth sign-in off (`scope: "oauth"`) or no longer lists the app
    * (`scope: "oauth_client"`). Reported only for a live token, which tells
    * its holder nothing they could not already learn by using it.
    */
@@ -77,11 +78,10 @@ export async function authenticatePersonalAccessToken(
   const policy = await policies.get();
   if (personalAccessTokenEffectiveExpiry(credential, policy) <= now) return { kind: "rejected" };
   if (!policy.enabled) return { kind: "disabled", scope: "tokens" };
-  // A token issued through OAuth sign-in belongs to an MCP client, so the switch that turns MCP
-  // clients off stops it everywhere, not only at /mcp, as does taking its client off the list of
-  // apps that may sign in.
+  // A token issued through OAuth sign-in belongs to an app, so turning sign-in off stops it
+  // everywhere, as does taking its app off the list of apps that may sign in.
   if (credential.oauthClientId !== null) {
-    if (policy.mcpEnabled === false) return { kind: "disabled", scope: "oauth" };
+    if (!personalAccessTokenOAuthSignInEnabled(policy)) return { kind: "disabled", scope: "oauth" };
     if (!personalAccessTokenOAuthClientIds(policy).includes(credential.oauthClientId)) {
       return { kind: "disabled", scope: "oauth_client" };
     }

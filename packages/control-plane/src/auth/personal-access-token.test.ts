@@ -117,19 +117,24 @@ describe("authenticatePersonalAccessToken", () => {
     ).resolves.toMatchObject({ kind: "authenticated" });
   });
 
-  it("refuses a token issued through OAuth sign-in while MCP clients are off", async () => {
+  it("refuses a token issued through OAuth sign-in while sign-in is off", async () => {
     const issuedToApp = { ...credential, oauthClientId: "https://app.example/client" };
+    const signInOff = policy({ mcpEnabled: false, oauthEnabled: false });
+    await expect(
+      authenticatePersonalAccessToken(lookup(issuedToApp), signInOff, TOKEN, NOW)
+    ).resolves.toEqual({ kind: "disabled", scope: "oauth" });
+    // A token made in Settings keeps working with the API.
+    await expect(
+      authenticatePersonalAccessToken(lookup(credential), signInOff, TOKEN, NOW)
+    ).resolves.toMatchObject({ kind: "authenticated" });
+    // Turning MCP clients off alone leaves sign-in, and the app's token, working with the API.
     await expect(
       authenticatePersonalAccessToken(
         lookup(issuedToApp),
-        policy({ mcpEnabled: false }),
+        policy({ mcpEnabled: false, oauthClientIds: [issuedToApp.oauthClientId] }),
         TOKEN,
         NOW
       )
-    ).resolves.toEqual({ kind: "disabled", scope: "oauth" });
-    // A token made in Settings keeps working with the API, and the app's token works while on.
-    await expect(
-      authenticatePersonalAccessToken(lookup(credential), policy({ mcpEnabled: false }), TOKEN, NOW)
     ).resolves.toMatchObject({ kind: "authenticated" });
     await expect(
       authenticatePersonalAccessToken(

@@ -182,6 +182,7 @@ async function setPolicy(rules: Partial<PersonalAccessTokenPolicy>) {
     body: JSON.stringify({
       enabled: stored.enabled,
       mcpEnabled: stored.mcpEnabled,
+      oauthEnabled: stored.oauthEnabled,
       oauthClientIds: stored.oauthClientIds,
       maxLifetimeDays: stored.maxLifetimeDays,
       allowedPermissions: stored.allowedPermissions,
@@ -1304,14 +1305,28 @@ describe("OAuth step-up", () => {
   });
 });
 
-describe("OAuth and the API policy's MCP switch", () => {
-  it("stops sign-in and every token issued through it while MCP clients are off", async () => {
+describe("OAuth and the API policy's switches", () => {
+  it("keeps sign-in and its tokens working with the API while only MCP clients are off", async () => {
+    const oauthToken = await signIn(["sessions.read"]);
+    await setPolicy({ mcpEnabled: false });
+    // The MCP server and its metadata are gone; the authorization server is not.
+    expect((await controlPlane("/.well-known/oauth-protected-resource/mcp")).status).toBe(404);
+    expect((await asWebApp("/internal/oauth/authorization-server-metadata")).status).toBe(200);
+    const { request } = await authorizationRequest();
+    await expect(check(request)).resolves.toMatchObject({ kind: "consent" });
+    const api = await controlPlane("/sessions", {
+      headers: { Authorization: `Bearer ${oauthToken}` },
+    });
+    expect(api.status).toBe(200);
+  });
+
+  it("stops sign-in and every token issued through it while OAuth sign-in is off", async () => {
     const oauthToken = await signIn(["sessions.read"]);
     const pasted = await pastedToken(["sessions.read"]);
     const { request, verifier } = await authorizationRequest();
     const pendingCode = await approvedCode(request);
 
-    await setPolicy({ mcpEnabled: false });
+    await setPolicy({ mcpEnabled: false, oauthEnabled: false });
     expect((await controlPlane("/.well-known/oauth-protected-resource/mcp")).status).toBe(404);
     expect((await asWebApp("/internal/oauth/authorization-server-metadata")).status).toBe(404);
     await expect(check(request)).resolves.toMatchObject({
@@ -1333,8 +1348,14 @@ describe("OAuth and the API policy's MCP switch", () => {
     expect((await api(oauthToken)).status).toBe(401);
     expect((await api(pasted)).status).toBe(200);
 
-    await setPolicy({ mcpEnabled: true });
+    await setPolicy({ oauthEnabled: true });
     expect((await api(oauthToken)).status).toBe(200);
+  });
+
+  it("keeps sign-in on while MCP clients are allowed, since they sign in with it", async () => {
+    await setPolicy({ mcpEnabled: true, oauthEnabled: false });
+    expect((await asWebApp("/internal/oauth/authorization-server-metadata")).status).toBe(200);
+    expect((await controlPlane("/.well-known/oauth-protected-resource/mcp")).status).toBe(200);
   });
 
   it("stops a client's tokens once the API policy no longer lists it", async () => {

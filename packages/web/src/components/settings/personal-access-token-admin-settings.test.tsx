@@ -67,6 +67,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const OPEN_POLICY: PersonalAccessTokenPolicySnapshot = {
   enabled: true,
   mcpEnabled: true,
+  oauthEnabled: true,
   oauthClientIds: null,
   maxLifetimeDays: null,
   allowedPermissions: null,
@@ -152,6 +153,7 @@ describe("PersonalAccessTokenAdminSettings", () => {
         maxLifetimeDays: 30,
         allowedPermissions: ["sessions.read"],
         mcpEnabled: true,
+        oauthEnabled: true,
         oauthClientIds: null,
       },
       3
@@ -178,12 +180,38 @@ describe("PersonalAccessTokenAdminSettings", () => {
       {
         enabled: true,
         mcpEnabled: false,
+        oauthEnabled: true,
         oauthClientIds: null,
         maxLifetimeDays: null,
         allowedPermissions: null,
       },
       3
     );
+  });
+
+  it("turns OAuth sign-in off only while MCP clients are off", async () => {
+    hooks.save.mockResolvedValue({ status: "saved", policy: { ...OPEN_POLICY, revision: 4 } });
+    const user = userEvent.setup();
+    render(<PersonalAccessTokenAdminSettings />);
+    const signIn = () => screen.getByRole("switch", { name: "Allow OAuth sign-in" });
+
+    // MCP clients sign in with OAuth, so it stays on while they are allowed.
+    expect(signIn()).toBeChecked();
+    expect(signIn()).toBeDisabled();
+    await user.click(screen.getByRole("switch", { name: "Allow MCP clients" }));
+    expect(signIn()).toBeEnabled();
+    await user.click(signIn());
+    expect(signIn()).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: /Claude \(default\)/ })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    expect(hooks.save).toHaveBeenCalledWith(
+      expect.objectContaining({ mcpEnabled: false, oauthEnabled: false }),
+      3
+    );
+
+    // Allowing MCP clients again allows the sign-in they use.
+    await user.click(screen.getByRole("switch", { name: "Allow MCP clients" }));
+    expect(signIn()).toBeChecked();
   });
 
   it("lists the apps that may sign in with OAuth, defaulting to Claude's", async () => {
@@ -249,13 +277,19 @@ describe("PersonalAccessTokenAdminSettings", () => {
 
   it("hides the MCP switch for a control plane that predates it, and saves without it", async () => {
     // Deploys can briefly pair this app with an older control plane, which refuses the field.
-    const { mcpEnabled: _omitted, oauthClientIds: _alsoOmitted, ...older } = OPEN_POLICY;
+    const {
+      mcpEnabled: _omitted,
+      oauthEnabled: _omittedToo,
+      oauthClientIds: _alsoOmitted,
+      ...older
+    } = OPEN_POLICY;
     hooks.policy = older as typeof OPEN_POLICY;
     hooks.save.mockResolvedValue({ status: "saved", policy: { ...older, revision: 4 } });
     const user = userEvent.setup();
     render(<PersonalAccessTokenAdminSettings />);
 
     expect(screen.queryByRole("switch", { name: "Allow MCP clients" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Allow OAuth sign-in" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("radio", { name: /30 days/ }));
     await user.click(screen.getByRole("button", { name: "Save policy" }));
 
@@ -287,6 +321,7 @@ describe("PersonalAccessTokenAdminSettings", () => {
         maxLifetimeDays: null,
         allowedPermissions: [],
         mcpEnabled: true,
+        oauthEnabled: true,
         oauthClientIds: null,
       },
       3
@@ -316,6 +351,7 @@ describe("PersonalAccessTokenAdminSettings", () => {
         maxLifetimeDays: 30,
         allowedPermissions: [],
         mcpEnabled: true,
+        oauthEnabled: true,
         oauthClientIds: null,
       },
       3
@@ -401,6 +437,7 @@ describe("PersonalAccessTokenAdminSettings", () => {
         maxLifetimeDays: 90,
         allowedPermissions: null,
         mcpEnabled: true,
+        oauthEnabled: true,
         oauthClientIds: null,
       },
       3

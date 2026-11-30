@@ -359,6 +359,13 @@ export const personalAccessTokenPolicySchema = z.strictObject({
    */
   mcpEnabled: z.boolean().optional(),
   /**
+   * Whether apps may sign in with OAuth, which issues them tokens. Independent of `mcpEnabled`:
+   * an app may sign in to use the API without MCP. MCP clients sign in with it, though, so it is
+   * on whenever MCP clients are allowed (see personalAccessTokenOAuthSignInEnabled). Optional on a
+   * write, like `mcpEnabled`.
+   */
+  oauthEnabled: z.boolean().optional(),
+  /**
    * The apps members may sign in to with OAuth, each named by its client ID metadata document URL.
    * Null: DEFAULT_OAUTH_CLIENT_IDS. Optional on a write, like `mcpEnabled`.
    */
@@ -378,6 +385,7 @@ export type PersonalAccessTokenPolicy = z.infer<typeof personalAccessTokenPolicy
 /** The policy as administrators edit it: the rules plus the revision an update must name. */
 export const personalAccessTokenPolicySnapshotSchema = personalAccessTokenPolicySchema.extend({
   mcpEnabled: z.boolean(),
+  oauthEnabled: z.boolean(),
   oauthClientIds: oauthClientIdsSchema.nullable(),
   revision: z.number().int().nonnegative(),
   updatedAt: z.number().nullable(),
@@ -390,6 +398,14 @@ export type PersonalAccessTokenPolicySnapshot = z.infer<
 /** The longest lifetime, in days, the policy allows a token. */
 export function personalAccessTokenMaxLifetimeDays(policy: PersonalAccessTokenPolicy): number {
   return policy.maxLifetimeDays ?? PERSONAL_ACCESS_TOKEN_MAX_LIFETIME_DAYS;
+}
+
+/**
+ * Whether the policy lets apps sign in with OAuth: tokens are on, and OAuth sign-in is allowed or
+ * MCP clients are, since they sign in with it. A field the policy omits counts as on.
+ */
+export function personalAccessTokenOAuthSignInEnabled(policy: PersonalAccessTokenPolicy): boolean {
+  return policy.enabled && (policy.oauthEnabled !== false || policy.mcpEnabled !== false);
 }
 
 /** The apps the policy lets members sign in to with OAuth. */

@@ -109,7 +109,7 @@ export async function authenticate(
 /** Why a live token is refused by the workspace policy, as its holder is told. */
 const DISABLED_REASONS = {
   tokens: "Personal access tokens are disabled for this workspace",
-  oauth: "MCP clients are disabled for this workspace",
+  oauth: "OAuth sign-in is disabled for this workspace",
   oauth_client: "This app is no longer allowed to sign in to this workspace",
 } as const;
 

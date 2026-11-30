@@ -7,11 +7,14 @@
  * and points clients at the issuer.
  *
  * Sign-in needs both public URLs, so without either it is unavailable, as it is while the API
- * policy has personal access tokens or MCP clients turned off.
+ * policy has it turned off (personalAccessTokenOAuthSignInEnabled). It does not need the hosted MCP
+ * server: an app may sign in to use the API directly. The MCP server's own metadata is served
+ * only while MCP clients are allowed.
  */
 
 import {
   PERSONAL_ACCESS_TOKEN_GRANTABLE_PERMISSIONS,
+  personalAccessTokenOAuthSignInEnabled,
   personalAccessTokenPolicyAllows,
   type PersonalAccessTokenPolicy,
 } from "@open-inspect/shared/types/personal-access-tokens";
@@ -76,15 +79,26 @@ export function oauthEndpoints(
 }
 
 /** The policy fields sign-in depends on. */
-export type OAuthPolicy = PersonalAccessTokenPolicy & { mcpEnabled: boolean };
+export type OAuthPolicy = PersonalAccessTokenPolicy & {
+  mcpEnabled: boolean;
+  oauthEnabled: boolean;
+};
 
 /** The deployment's OAuth URLs while the policy allows sign-in, otherwise null. */
 export function availableOAuthEndpoints(
   env: Pick<Env, "WEB_APP_URL" | "WORKER_URL">,
   policy: OAuthPolicy
 ): OAuthEndpoints | null {
-  if (!policy.enabled || !policy.mcpEnabled) return null;
+  if (!personalAccessTokenOAuthSignInEnabled(policy)) return null;
   return oauthEndpoints(env);
+}
+
+/** The OAuth URLs as the hosted MCP server publishes them: only while it serves requests. */
+export function mcpOAuthEndpoints(
+  env: Pick<Env, "WEB_APP_URL" | "WORKER_URL">,
+  policy: OAuthPolicy
+): OAuthEndpoints | null {
+  return policy.mcpEnabled ? availableOAuthEndpoints(env, policy) : null;
 }
 
 /** Every scope a token may be granted under the policy: grantable permissions it allows. */

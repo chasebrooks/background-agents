@@ -71,14 +71,15 @@ function ownerLabel(owner: WorkspacePersonalAccessToken["owner"]): string {
 }
 
 /**
- * The rules of a policy snapshot, without its revision and authorship. The MCP switch and the
- * OAuth app list are left out when the control plane did not send them, so saving never names a
- * field it would refuse.
+ * The rules of a policy snapshot, without its revision and authorship. The MCP and OAuth switches
+ * and the OAuth app list are left out when the control plane did not send them, so saving never
+ * names a field it would refuse.
  */
 function rulesOf(policy: WorkspaceApiPolicy): PersonalAccessTokenPolicy {
   return {
     enabled: policy.enabled,
     ...(policy.mcpEnabled === undefined ? {} : { mcpEnabled: policy.mcpEnabled }),
+    ...(policy.oauthEnabled === undefined ? {} : { oauthEnabled: policy.oauthEnabled }),
     ...(policy.oauthClientIds === undefined ? {} : { oauthClientIds: policy.oauthClientIds }),
     maxLifetimeDays: policy.maxLifetimeDays,
     allowedPermissions: policy.allowedPermissions,
@@ -138,6 +139,8 @@ function PolicySection() {
   const lifetimeCaps = lifetimeCapChoices(shown.maxLifetimeDays);
   const mcpUrl = hostedMcpUrl(CONTROL_PLANE_WS_URL);
   const ceiling = new Set(draft.allowedPermissions?.filter(isPersonalAccessTokenGrantable) ?? []);
+  // MCP clients sign in with OAuth, so sign-in is on whenever they are allowed.
+  const signInOn = draft.oauthEnabled !== false || draft.mcpEnabled !== false;
 
   function edit(next: PersonalAccessTokenPolicy) {
     setEditing((current) => ({ base: current?.base ?? loaded, draft: next }));
@@ -228,23 +231,56 @@ function PolicySection() {
                   "Members connect an MCP client to the control plane's /mcp with an access token. "
                 )}
                 Members can also sign an MCP client in with OAuth, which issues it an access token.
-                Off refuses MCP and OAuth sign-in, and stops every token issued through sign-in;
-                tokens made in Settings keep working with the API.
+                Off answers the MCP server as though it did not exist; tokens keep working with the
+                API.
               </p>
             </div>
             <Switch
               id="hosted-mcp-enabled"
               checked={draft.mcpEnabled}
-              onCheckedChange={(mcpEnabled) => edit({ ...draft, mcpEnabled })}
+              onCheckedChange={(mcpEnabled) =>
+                edit({
+                  ...draft,
+                  mcpEnabled,
+                  // Allowing MCP clients allows the sign-in they use.
+                  ...(mcpEnabled && draft.oauthEnabled !== undefined ? { oauthEnabled: true } : {}),
+                })
+              }
             />
           </div>
         )}
 
-        {draft.mcpEnabled !== undefined && draft.oauthClientIds !== undefined && (
+        {draft.oauthEnabled !== undefined && (
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <label
+                htmlFor="oauth-sign-in-enabled"
+                className="text-sm font-medium text-foreground"
+              >
+                Allow OAuth sign-in
+              </label>
+              <p className="text-xs text-muted-foreground">
+                Members can sign in the apps listed below with OAuth, which issues the app an access
+                token for the API.{" "}
+                {draft.mcpEnabled
+                  ? "MCP clients sign in this way, so it stays on while they are allowed."
+                  : "Off refuses sign-in and stops every token issued through it; tokens made in Settings keep working."}
+              </p>
+            </div>
+            <Switch
+              id="oauth-sign-in-enabled"
+              checked={signInOn}
+              disabled={draft.mcpEnabled === true}
+              onCheckedChange={(oauthEnabled) => edit({ ...draft, oauthEnabled })}
+            />
+          </div>
+        )}
+
+        {draft.oauthClientIds !== undefined && (
           <OAuthClientsField
             clientIds={draft.oauthClientIds}
             text={clientIdsText}
-            disabled={!draft.mcpEnabled}
+            disabled={!signInOn}
             onTextChange={setClientIdsText}
             onChange={(oauthClientIds) => edit({ ...draft, oauthClientIds })}
           />
@@ -347,8 +383,8 @@ function OAuthClientsField({
     <fieldset disabled={disabled}>
       <legend className="text-sm font-medium text-foreground">Apps that can sign in</legend>
       <p className="text-xs text-muted-foreground">
-        MCP clients identify themselves by the URL of a client metadata document. Members can sign
-        in only the apps listed here.
+        Apps, MCP clients among them, identify themselves by the URL of a client metadata document.
+        Members can sign in only the apps listed here.
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <RadioCard

@@ -3,12 +3,19 @@ import {
   authorizationServerMetadata,
   availableOAuthEndpoints,
   bearerChallenge,
+  mcpOAuthEndpoints,
   oauthEndpoints,
   protectedResourceMetadata,
   readOnlyScopes,
 } from "./server";
 
-const OPEN = { enabled: true, mcpEnabled: true, maxLifetimeDays: null, allowedPermissions: null };
+const OPEN = {
+  enabled: true,
+  mcpEnabled: true,
+  oauthEnabled: true,
+  maxLifetimeDays: null,
+  allowedPermissions: null,
+};
 const ENV = { WEB_APP_URL: "https://app.example", WORKER_URL: "https://cp.example/" };
 
 describe("OAuth endpoints", () => {
@@ -39,10 +46,21 @@ describe("OAuth endpoints", () => {
     }
   });
 
-  it("is unavailable while tokens or MCP clients are off", () => {
+  it("is unavailable while tokens are off, or both OAuth sign-in and MCP clients are", () => {
     expect(availableOAuthEndpoints(ENV, OPEN)).not.toBeNull();
     expect(availableOAuthEndpoints(ENV, { ...OPEN, enabled: false })).toBeNull();
-    expect(availableOAuthEndpoints(ENV, { ...OPEN, mcpEnabled: false })).toBeNull();
+    // An app may sign in to use the API without MCP.
+    expect(availableOAuthEndpoints(ENV, { ...OPEN, mcpEnabled: false })).not.toBeNull();
+    // MCP clients sign in with OAuth, so it stays on while they are allowed.
+    expect(availableOAuthEndpoints(ENV, { ...OPEN, oauthEnabled: false })).not.toBeNull();
+    expect(
+      availableOAuthEndpoints(ENV, { ...OPEN, mcpEnabled: false, oauthEnabled: false })
+    ).toBeNull();
+  });
+
+  it("is published by the MCP server only while it serves requests", () => {
+    expect(mcpOAuthEndpoints(ENV, OPEN)).not.toBeNull();
+    expect(mcpOAuthEndpoints(ENV, { ...OPEN, mcpEnabled: false })).toBeNull();
   });
 });
 

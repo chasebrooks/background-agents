@@ -125,7 +125,7 @@ async function verifyRequest(
   const policy = await new PersonalAccessTokenPolicyStore(db).get();
   const endpoints = availableOAuthEndpoints(env, policy);
   if (endpoints === null) {
-    return policy.mcpEnabled && !policy.enabled
+    return !policy.enabled
       ? pageError(
           OAUTH_CONSENT_ERROR_CODES.tokensDisabled,
           "Personal access tokens are turned off for this workspace, so apps cannot sign in."

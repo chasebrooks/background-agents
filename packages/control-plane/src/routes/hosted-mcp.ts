@@ -28,7 +28,7 @@ import { stepUpChallenge } from "../mcp/step-up";
 import { ControlPlaneClient, type ControlPlaneFetch } from "../mcp-tools/client";
 import { createHostedMcpServer } from "../mcp-tools/server";
 import {
-  availableOAuthEndpoints,
+  mcpOAuthEndpoints,
   bearerChallenge,
   readOnlyScopes,
   type OAuthEndpoints,
@@ -206,7 +206,7 @@ async function serveMcp(
   // Off answers as though the route did not exist, before anything about the caller is checked.
   const policy = await new PersonalAccessTokenPolicyStore(ctx.db).get();
   if (!policy.mcpEnabled) return error("Not found", 404);
-  const endpoints = availableOAuthEndpoints(env, policy);
+  const endpoints = mcpOAuthEndpoints(env, policy);
 
   // Compares hostnames only, as the SDK's check does: scheme and port are not considered.
   const rejectedOrigin = originValidationResponse(request, allowedOriginHostnames(env));

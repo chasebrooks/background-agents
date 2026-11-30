@@ -5,7 +5,7 @@
 
 -- The OAuth client (its client ID metadata document URL) a token was issued
 -- to through sign-in, or NULL for a token a user created in Settings. Read at
--- authentication: such tokens stop working when MCP clients are turned off.
+-- authentication: such tokens stop working when OAuth sign-in is turned off.
 ALTER TABLE personal_access_tokens ADD COLUMN oauth_client_id TEXT;
 
 -- A user's tokens from one client, for step-up replacement and pruning expired ones.
@@ -18,6 +18,13 @@ CREATE INDEX idx_personal_access_tokens_oauth_client
 -- per device) challenged then; with two or more, which device is signing in is unknown and none
 -- is replaced.
 ALTER TABLE personal_access_tokens ADD COLUMN oauth_step_up_requested_at INTEGER;
+
+-- Whether apps may sign in with OAuth. Part of the API policy, under its
+-- revision and audit event. Independent of mcp_enabled, since an app may sign
+-- in to use the API without MCP; sign-in stays available while mcp_enabled is
+-- on, because MCP clients sign in with it. On by default.
+ALTER TABLE workspace_personal_access_token_policy
+  ADD COLUMN oauth_enabled INTEGER NOT NULL DEFAULT 1 CHECK (oauth_enabled IN (0, 1));
 
 -- The clients members may sign in to, as a JSON list of client ID metadata
 -- document URLs. NULL means the built-in defaults, so a deployment that never

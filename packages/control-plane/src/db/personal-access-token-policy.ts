@@ -16,6 +16,7 @@ import type { SqlDatabase } from "./sql-database";
 interface PolicyRow {
   enabled: number;
   mcp_enabled: number;
+  oauth_enabled: number;
   max_lifetime_days: number | null;
   allowed_permissions_json: string | null;
   oauth_client_ids_json: string | null;
@@ -53,6 +54,7 @@ function toSnapshot(row: PolicyRow): PersonalAccessTokenPolicySnapshot {
   return {
     enabled: row.enabled === 1,
     mcpEnabled: row.mcp_enabled === 1,
+    oauthEnabled: row.oauth_enabled === 1,
     maxLifetimeDays: row.max_lifetime_days,
     allowedPermissions: storedCeiling(row.allowed_permissions_json),
     oauthClientIds: storedOAuthClientIds(row.oauth_client_ids_json),
@@ -66,6 +68,7 @@ function rulesOf(policy: PersonalAccessTokenPolicy): PersonalAccessTokenPolicy {
   return {
     enabled: policy.enabled,
     mcpEnabled: policy.mcpEnabled,
+    oauthEnabled: policy.oauthEnabled,
     oauthClientIds: policy.oauthClientIds,
     maxLifetimeDays: policy.maxLifetimeDays,
     allowedPermissions: policy.allowedPermissions,
@@ -83,7 +86,7 @@ export class PersonalAccessTokenPolicyStore {
   async get(): Promise<PersonalAccessTokenPolicySnapshot> {
     const row = await this.db
       .prepare(
-        `SELECT enabled, mcp_enabled, max_lifetime_days, allowed_permissions_json, oauth_client_ids_json,
+        `SELECT enabled, mcp_enabled, oauth_enabled, max_lifetime_days, allowed_permissions_json, oauth_client_ids_json,
                 revision, updated_at, updated_by_user_id_snapshot
            FROM workspace_personal_access_token_policy WHERE id = 1`
       )
@@ -111,11 +114,12 @@ export class PersonalAccessTokenPolicyStore {
     const before = await this.get();
     if (before.revision !== input.expectedRevision) return { status: "conflict", policy: before };
     const parsed = personalAccessTokenPolicySchema.parse(input.policy);
-    // A write that omits the MCP switch or the client list keeps it, so the audit records the value
-    // actually stored.
+    // A write that omits the MCP or OAuth switch or the client list keeps it, so the audit records
+    // the value actually stored.
     const after = {
       ...parsed,
       mcpEnabled: parsed.mcpEnabled ?? before.mcpEnabled,
+      oauthEnabled: parsed.oauthEnabled ?? before.oauthEnabled,
       oauthClientIds:
         parsed.oauthClientIds === undefined ? before.oauthClientIds : parsed.oauthClientIds,
     };
@@ -163,17 +167,18 @@ export class PersonalAccessTokenPolicyStore {
       this.db
         .prepare(
           `UPDATE workspace_personal_access_token_policy
-              SET enabled = ?, mcp_enabled = ?, max_lifetime_days = ?, allowed_permissions_json = ?,
+              SET enabled = ?, mcp_enabled = ?, oauth_enabled = ?, max_lifetime_days = ?, allowed_permissions_json = ?,
                   oauth_client_ids_json = ?, revision = revision + 1, updated_at = ?, updated_by_user_id_snapshot = ?
              WHERE id = 1 AND revision = ? AND EXISTS (
                SELECT 1 FROM authorization_audit_events WHERE id = ? AND operation_result = 'applied'
              )
-        RETURNING enabled, mcp_enabled, max_lifetime_days, allowed_permissions_json,
+        RETURNING enabled, mcp_enabled, oauth_enabled, max_lifetime_days, allowed_permissions_json,
                   oauth_client_ids_json, revision, updated_at, updated_by_user_id_snapshot`
         )
         .bind(
           after.enabled ? 1 : 0,
           after.mcpEnabled ? 1 : 0,
+          after.oauthEnabled ? 1 : 0,
           after.maxLifetimeDays,
           ceiling,
           after.oauthClientIds === null ? null : JSON.stringify(after.oauthClientIds),

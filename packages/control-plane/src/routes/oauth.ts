@@ -27,6 +27,7 @@ import {
 import {
   authorizationServerMetadata,
   availableOAuthEndpoints,
+  mcpOAuthEndpoints,
   MCP_RESOURCE_METADATA_PATH,
   protectedResourceMetadata,
 } from "../oauth/server";
@@ -67,7 +68,7 @@ async function handleProtectedResourceMetadata(
   ctx: RequestContext
 ): Promise<Response> {
   const policy = await new PersonalAccessTokenPolicyStore(ctx.db).get();
-  const endpoints = availableOAuthEndpoints(env, policy);
+  const endpoints = mcpOAuthEndpoints(env, policy);
   if (endpoints === null) return error(OAUTH_UNAVAILABLE, 404);
   return json(protectedResourceMetadata(endpoints, policy));
 }

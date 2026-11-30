@@ -549,9 +549,9 @@ permission as soon as its owner does, and a suspended owner's tokens are refused
   issue or revoke tokens. A token's `skills.manage` also needs `skills.read`.
 - Holders of `workspace.personal_access_tokens.manage` (Owners and Administrators by default; it can
   be added to a custom role) set the workspace token policy under **Settings > API policy**: turn
-  tokens off, turn MCP clients off, choose which apps can sign in with OAuth, cap token lifetime, or
-  limit the permissions tokens may hold. The policy applies to existing tokens at once. They can
-  also list and revoke any member's tokens.
+  tokens off, turn MCP clients or OAuth sign-in off, choose which apps can sign in with OAuth, cap
+  token lifetime, or limit the permissions tokens may hold. The policy applies to existing tokens at
+  once. They can also list and revoke any member's tokens.
 - Issuing and revoking write `personal_access_token.created` and `personal_access_token.revoked`
   audit events, and a policy change writes `workspace.personal_access_token_policy_updated`. Audited
   requests made with a token are recorded with principal kind `personal-access-token` and the owner
@@ -574,7 +574,9 @@ tokens, not only `/mcp`.
   with `resource` built from `WORKER_URL`, and its `401` carries
   `WWW-Authenticate: Bearer resource_metadata=…, scope=…` naming the reads the MCP tools use, within
   the policy. Sign-in is unavailable without both `WEB_APP_URL` and `WORKER_URL`, or while the
-  policy has tokens or MCP clients turned off.
+  policy has tokens turned off, or OAuth sign-in and MCP clients both off. It does not need MCP: an
+  app may sign in to use the API directly, and the protected resource metadata is served only while
+  MCP clients are on.
 - **Clients.** Clients identify themselves only by client ID metadata documents; there is no dynamic
   registration. The policy lists the client IDs (document URLs) that may sign in, defaulting to
   Claude's hosted apps and Claude Code. Only listed documents are ever fetched, and only after the
@@ -617,8 +619,11 @@ tokens, not only `/mcp`.
   only a JSON-RPC 2.0 `tools/call` request with a string or integer id is examined. The client's
   expired tokens are deleted when it is issued a new one, so they never fill the per-user cap; that
   pruning happens only if the new token is issued.
-- **Off switch.** Turning MCP clients off refuses `/mcp`, OAuth sign-in, and every token issued
-  through sign-in, on every route. Tokens members made in Settings keep working with the API.
+- **Off switches.** OAuth sign-in has its own switch, on by default, independent of MCP clients.
+  Turning it off refuses sign-in and every token issued through sign-in, on every route. MCP clients
+  sign in with OAuth, so sign-in stays on while MCP clients are on. Turning MCP clients off refuses
+  `/mcp` and its metadata only; sign-in and its tokens keep working with the API. Tokens members
+  made in Settings are affected by neither.
 - **Abuse limits.** The consent page cannot be framed (`frame-ancestors 'none'`), approving requires
   same-origin Fetch Metadata, sign-in returns only to same-origin paths (checked after the path is
   normalised), and the token endpoint is rate-limited per client address as the hosting platform

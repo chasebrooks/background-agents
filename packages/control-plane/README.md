@@ -405,15 +405,17 @@ is revoked too. One issued after it is not: only suspension stops a member issui
 keeps issuing through every pass, it answers `409 revoke_all_incomplete` with the count revoked;
 suspend the member and revoke again.
 
-The policy (`enabled`, `mcpEnabled`, `oauthClientIds`, `maxLifetimeDays`, `allowedPermissions`) is
-checked at authentication, so it applies to existing tokens at once: disabled refuses every token
-with `401`, `mcpEnabled: false` refuses every token issued through OAuth sign-in, as does taking its
-client off `oauthClientIds`, a lower lifetime cap ends tokens older than it, and a permission
-ceiling narrows every grant. `oauthClientIds` lists the client ID metadata document URLs that may
-sign in (null: Claude's apps); like `mcpEnabled`, a write that omits it keeps the stored value. A
-ceiling that allows a permission must also allow its prerequisites (`skills.manage` needs
-`skills.read`), or the update is refused with `400 permission_prerequisite_missing`. A policy change
-writes `workspace.personal_access_token_policy_updated` in the same transaction as the change.
+The policy (`enabled`, `mcpEnabled`, `oauthEnabled`, `oauthClientIds`, `maxLifetimeDays`,
+`allowedPermissions`) is checked at authentication, so it applies to existing tokens at once:
+disabled refuses every token with `401`, OAuth sign-in turned off refuses every token issued through
+it, as does taking its client off `oauthClientIds`, a lower lifetime cap ends tokens older than it,
+and a permission ceiling narrows every grant. `oauthClientIds` lists the client ID metadata document
+URLs that may sign in (null: Claude's apps); like `mcpEnabled` and `oauthEnabled`, a write that
+omits it keeps the stored value. Sign-in is on while `oauthEnabled` or `mcpEnabled` is, since MCP
+clients sign in with it. A ceiling that allows a permission must also allow its prerequisites
+(`skills.manage` needs `skills.read`), or the update is refused with
+`400 permission_prerequisite_missing`. A policy change writes
+`workspace.personal_access_token_policy_updated` in the same transaction as the change.
 
 ### OAuth sign-in
 
@@ -429,7 +431,8 @@ page at `/oauth/authorize`, and `/oauth/token`, each backed by a route here:
 | `/oauth/authorize/approve`                      | POST   | browser, active self | Record the member's approval as a code → `{ redirectUrl }`  |
 
 Sign-in is available only with both `WEB_APP_URL` (the issuer) and `WORKER_URL` (the MCP server is
-`<WORKER_URL>/mcp`), and while the policy has tokens and MCP clients on. Clients are identified by
+`<WORKER_URL>/mcp`), and while the policy has tokens on and either OAuth sign-in or MCP clients on;
+the protected resource metadata is served only while MCP clients are on. Clients are identified by
 client ID metadata documents from the policy's `oauthClientIds`; only listed documents are fetched,
 without redirects, capped at 5 KiB and 5 seconds. Codes use PKCE S256 and are held as hashes in
 `oauth_authorization_codes` for five minutes, single-use, with a replay revoking what the code
@@ -627,8 +630,8 @@ Personal access tokens:
   Deleting the owner deletes their tokens.
 - `personal_access_token_permissions`: a token's grant, one row per RBAC permission.
 - `workspace_personal_access_token_policy`: the single API policy row (`enabled`, `mcp_enabled`,
-  `max_lifetime_days`, `allowed_permissions_json`, `revision`); a `NULL` limit means the system's
-  own.
+  `oauth_enabled`, `oauth_client_ids_json`, `max_lifetime_days`, `allowed_permissions_json`,
+  `revision`); a `NULL` limit means the system's own.
 
 ## Browser Authentication
 

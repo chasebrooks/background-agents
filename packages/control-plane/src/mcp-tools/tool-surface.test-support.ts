@@ -165,7 +165,8 @@ export function describeToolSurface(server: string, connect: ConnectToolServer):
       const [text] = refused.content as { type: string; text: string }[];
       expect(text?.text).toContain("returned 403");
       expect(text?.text).toContain(
-        "This tool needs a token granted sessions.read and sessions.lifecycle"
+        "This tool needs a token granted sessions.read and sessions.lifecycle, which this token " +
+          "lacks or its owner no longer holds."
       );
       expect(text?.text).not.toContain(MISSING_PERMISSION_HINT);
       await mcpClient.close();

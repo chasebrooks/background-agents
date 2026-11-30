@@ -72,8 +72,9 @@ function refusalText(tool: ToolDefinition, error: unknown): string {
   if (error instanceof ControlPlaneError && error.reasonCode === "missing_permission") {
     return error.message.replace(
       MISSING_PERMISSION_HINT,
-      `This tool needs a token granted ${tool.requires}, and this token lacks one of them, or ` +
-        "its owner no longer holds it. Issue a token that includes them under Settings > Access tokens."
+      // `requires` may name one permission or several, so the text refers to it as one grant.
+      `This tool needs a token granted ${tool.requires}, which this token lacks or its owner ` +
+        "no longer holds. Issue a token with that grant under Settings > Access tokens."
     );
   }
   return error.message;

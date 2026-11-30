@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { MAX_AUTOMATION_NAME_LENGTH } from "@open-inspect/shared/types/automations";
+import {
+  PERSONAL_ACCESS_TOKEN_GRANT_PREREQUISITES,
+  PERSONAL_ACCESS_TOKEN_GRANTABLE_PERMISSIONS,
+  type PersonalAccessTokenGrantablePermission,
+} from "@open-inspect/shared/types/personal-access-tokens";
 import { z } from "zod";
 import { MAX_SESSION_TITLE_LENGTH } from "../session/title";
 import { ControlPlaneError, type ControlPlaneClient } from "./client";
@@ -11,6 +16,8 @@ function tool(name: string): ToolDefinition {
   if (!found) throw new Error(`No such tool: ${name}`);
   return found;
 }
+
+const GRANTABLE = new Set<string>(PERSONAL_ACCESS_TOKEN_GRANTABLE_PERMISSIONS);
 
 const SOURCE_SHA256 = "5".repeat(64);
 const REVISION_SHA256 = "d".repeat(64);
@@ -71,6 +78,30 @@ function storedSkill(overrides: Record<string, unknown> = {}) {
     },
   };
 }
+
+describe("the grant each tool requires", () => {
+  /** Every permission a tool's `requires` names. */
+  const named = (definition: ToolDefinition) =>
+    new Set(definition.requires.match(/[a-z_]+(?:\.[a-z_]+)+/g) ?? []);
+
+  it.each(TOOLS.map((definition) => [definition.name, definition] as const))(
+    "%s names only grantable permissions, with the prerequisites each needs in a grant",
+    (_name, definition) => {
+      const permissions = named(definition);
+      expect(permissions.size).toBeGreaterThan(0);
+      for (const permission of permissions) {
+        expect(GRANTABLE, permission).toContain(permission);
+        const prerequisites =
+          PERSONAL_ACCESS_TOKEN_GRANT_PREREQUISITES[
+            permission as PersonalAccessTokenGrantablePermission
+          ] ?? [];
+        for (const prerequisite of prerequisites) {
+          expect(permissions, `${permission} needs ${prerequisite}`).toContain(prerequisite);
+        }
+      }
+    }
+  );
+});
 
 describe("tool arguments", () => {
   it("are parsed by the tool's own schema before its handler runs, whoever calls it", async () => {

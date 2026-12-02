@@ -461,26 +461,30 @@ describe("PersonalAccessTokensSettings", () => {
 
     await user.click(screen.getByRole("button", { name: "Revoke Work laptop" }));
     expect(hooks.revoke).not.toHaveBeenCalled();
-    await user.click(
-      within(screen.getByRole("alertdialog")).getByRole("button", { name: "Revoke" })
-    );
+    const dialog = within(screen.getByRole("alertdialog"));
+    expect(
+      dialog.getByText(
+        "Work laptop stops working immediately. Anything using it will need a new token."
+      )
+    ).toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Revoke" }));
 
     await waitFor(() => expect(hooks.revoke).toHaveBeenCalledWith("token-1"));
     expect(hooks.mutate).toHaveBeenCalled();
   });
 
-  it("marks a token an app received by signing in with the app's domain, not its own name", () => {
+  it("marks a token issued to an app with the app's host, not its own name", () => {
     hooks.tokens = [TOKEN, { ...APP_TOKEN, name: "Definitely Claude" }];
     render(<PersonalAccessTokensSettings />);
 
     const list = within(screen.getByRole("list", { name: "Access tokens" }));
-    const marked = list.getAllByText(/^Signed in from/);
+    const marked = list.getAllByText(/^Issued to/);
     expect(marked).toHaveLength(1);
-    expect(marked[0]).toHaveTextContent("Signed in from claude.ai");
+    expect(marked[0]).toHaveTextContent("Issued to claude.ai");
     expect(marked[0]).toHaveAttribute("title", APP_TOKEN.oauthClientId);
   });
 
-  it("says revoking an app's token disconnects the app, and revokes it", async () => {
+  it("says whatever uses an app's token must sign in again, and revokes it", async () => {
     hooks.tokens = [APP_TOKEN];
     hooks.revoke.mockResolvedValue(undefined);
     const user = userEvent.setup();
@@ -490,18 +494,26 @@ describe("PersonalAccessTokensSettings", () => {
     const dialog = within(screen.getByRole("alertdialog"));
     expect(
       dialog.getByText(
-        "Claude Code (claude.ai) stops working immediately. The app loses access until you sign it in again."
+        "Claude Code (claude.ai) stops working immediately. Whatever is using it will need to sign in again."
       )
     ).toBeInTheDocument();
     await user.click(dialog.getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(hooks.revoke).toHaveBeenCalledWith("token-2"));
   });
 
-  it("offers the MCP server's URL while MCP clients are allowed", () => {
+  it("offers the MCP server's URL while MCP clients are allowed, and copies it", async () => {
+    const user = userEvent.setup();
     render(<PersonalAccessTokensSettings />);
     expect(screen.getByTestId("hosted-mcp-hint")).toHaveTextContent(
-      "To connect an MCP client such as Claude, add http://localhost:8787/mcp"
+      "To connect an MCP client, add http://localhost:8787/mcp and sign in when it asks, or send it a token you create here."
     );
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    vi.stubGlobal("isSecureContext", true);
+    await user.click(screen.getByRole("button", { name: "Copy MCP server URL" }));
+    expect(writeText).toHaveBeenCalledWith("http://localhost:8787/mcp");
+    vi.stubGlobal("isSecureContext", false);
   });
 
   it.each([

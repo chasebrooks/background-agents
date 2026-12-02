@@ -512,7 +512,7 @@ describe("PersonalAccessTokenAdminSettings", () => {
     expect(hooks.mutateTokens).toHaveBeenCalled();
   });
 
-  it("marks a token an app received by signing in with the app's domain", () => {
+  it("marks a token issued to an app with the app's host, and says what revoking it means", async () => {
     const clientId = "https://claude.ai/oauth/claude-code-client-metadata";
     hooks.tokens = [
       MEMBER_TOKEN,
@@ -521,10 +521,29 @@ describe("PersonalAccessTokenAdminSettings", () => {
     render(<PersonalAccessTokenAdminSettings />);
 
     const list = within(screen.getByRole("list", { name: "Members' access tokens" }));
-    const marked = list.getAllByText(/^Signed in from/);
+    const marked = list.getAllByText(/^Issued to/);
     expect(marked).toHaveLength(1);
-    expect(marked[0]).toHaveTextContent("Signed in from claude.ai");
+    expect(marked[0]).toHaveTextContent("Issued to claude.ai");
     expect(marked[0]).toHaveAttribute("title", clientId);
+
+    const user = userEvent.setup();
+    await user.click(
+      list.getByRole("button", { name: "Revoke Claude Code (claude.ai) of Ada Member" })
+    );
+    expect(
+      within(screen.getByRole("alertdialog")).getByText(
+        /Whatever is using it will need to sign in again\.$/
+      )
+    ).toBeInTheDocument();
+    await user.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" })
+    );
+    await user.click(list.getByRole("button", { name: "Revoke CI reader of Ada Member" }));
+    expect(
+      within(screen.getByRole("alertdialog")).getByText(
+        /Anything using it will need a new token\.$/
+      )
+    ).toBeInTheDocument();
   });
 
   it("revokes all of a member's tokens after confirmation", async () => {

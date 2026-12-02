@@ -549,7 +549,11 @@ function TokensSection() {
               {revocation?.kind === "member"
                 ? `Every token ${ownerLabel(revocation.owner)} holds stops working immediately.`
                 : revocation?.kind === "token"
-                  ? `${revocation.token.name}, held by ${ownerLabel(revocation.token.owner)}, stops working immediately.`
+                  ? `${revocation.token.name}, held by ${ownerLabel(revocation.token.owner)}, stops working immediately. ${
+                      revocation.token.oauthClientId
+                        ? "Whatever is using it will need to sign in again."
+                        : "Anything using it will need a new token."
+                    }`
                   : null}
             </AlertDialogDescription>
           </AlertDialogHeader>

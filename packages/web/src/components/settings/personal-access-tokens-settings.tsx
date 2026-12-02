@@ -215,9 +215,9 @@ function PersonalAccessTokensPanel() {
 
       {mcpUrl && (
         <p className="mb-6 text-sm text-muted-foreground" data-testid="hosted-mcp-hint">
-          To connect an MCP client such as Claude, add <code>{mcpUrl}</code> and sign in when it
-          asks. The token it receives appears below, marked with the app&apos;s domain; revoke it to
-          disconnect the app.
+          To connect an MCP client, add <code>{mcpUrl}</code> <CopyMcpUrlButton url={mcpUrl} /> and
+          sign in when it asks, or send it a token you create here. A token issued to an app that
+          signs in appears below, marked with the app&apos;s host.
         </p>
       )}
 
@@ -285,7 +285,7 @@ function PersonalAccessTokensPanel() {
             <AlertDialogDescription>
               {revokeTarget?.name} stops working immediately.{" "}
               {revokeTarget?.oauthClientId
-                ? "The app loses access until you sign it in again."
+                ? "Whatever is using it will need to sign in again."
                 : "Anything using it will need a new token."}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -460,6 +460,25 @@ function TokenRow({
         </Button>
       </div>
     </li>
+  );
+}
+
+function CopyMcpUrlButton({ url }: { url: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      type="button"
+      size="icon"
+      variant="ghost"
+      className="inline-flex size-6 align-middle"
+      aria-label="Copy MCP server URL"
+      onClick={async () => {
+        if (await copyToClipboard(url)) setCopied(true);
+        else toast.error("Copy failed; select the URL and copy it manually");
+      }}
+    >
+      {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+    </Button>
   );
 }
 

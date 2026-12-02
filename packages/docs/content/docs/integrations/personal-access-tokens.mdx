@@ -61,8 +61,8 @@ Administrators can also revoke any member's tokens.
 
 **Settings › Access tokens** lists each token. It shows each token's name, the first characters of its value, its permissions, when it was last used, and when it stops working, including an earlier end set by a workspace lifetime cap. Last use is recorded to the minute.
 
-A token an app received by signing in is marked **Signed in from** with the host that serves the app's client ID metadata document, such as `claude.ai`: the same host the consent page named. The token's name, such as `Claude Code (claude.ai)`, also carries the name the app gives itself, which the app chooses; the marked host is the one to trust.
+A token issued to an app that signed in is marked **Issued to** with the host that serves the app's client ID metadata document, such as `claude.ai`: the same host the consent page named. The token's name, such as `Claude Code (claude.ai)`, also carries the name the app gives itself, which the app chooses; the marked host is the one to trust.
 
-Select **Revoke** to stop a token immediately. Revoking deletes the token; anything still using it gets `401 Unauthorized`. Revoking an app's token disconnects the app until you sign it in again.
+Select **Revoke** to stop a token immediately. Revoking deletes the token; anything still using it gets `401 Unauthorized`. Whatever is using a revoked app's token has to sign in again. One app signed in on several devices holds a token for each, so revoke each one you want to stop.
 
 Creating and revoking tokens is recorded in the [audit log](/administration/audit-log), with the app for a token an app received. Requests made with a token are attributed to you and to the token that made them.

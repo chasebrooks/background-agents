@@ -122,6 +122,7 @@ const TOKEN: PersonalAccessToken = {
   createdAt: Date.now() - DAY_MS,
   lastUsedAt: null,
   expiresAt: Date.now() + 29 * DAY_MS,
+  oauthClientId: null,
 };
 
 describe("PersonalAccessTokensSettings", () => {

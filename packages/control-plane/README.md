@@ -398,8 +398,10 @@ caller currently holds (`403 permission_not_held`) and one tokens may hold at al
 `@open-inspect/shared/types/personal-access-tokens`, which withholds workspace administration). A
 user holds at most 50 tokens (`409 personal_access_token_limit_reached`). Issue and revoke write
 `personal_access_token.created` and `personal_access_token.revoked` audit events in the same
-transaction. Issuing also enforces the workspace token policy
-(`403 personal_access_tokens_disabled`, `400 lifetime_exceeds_policy`,
+transaction. Both token lists (this one and the workspace's below) give each token's
+`oauthClientId`: the client ID of the app it was issued to through OAuth sign-in, or `null` for a
+token issued here; audit events about such a token record it too. Issuing also enforces the
+workspace token policy (`403 personal_access_tokens_disabled`, `400 lifetime_exceeds_policy`,
 `400 permission_not_allowed_by_policy`), and inserts the token only if the policy is still at the
 revision the request was checked against (`409 personal_access_token_policy_changed` otherwise). See
 [Personal access tokens](#personal-access-tokens-1) under the security model for how a token is

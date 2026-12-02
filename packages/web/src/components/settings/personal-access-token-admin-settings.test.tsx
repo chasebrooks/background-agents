@@ -83,6 +83,7 @@ const MEMBER_TOKEN: WorkspacePersonalAccessToken = {
   createdAt: Date.now() - DAY_MS,
   lastUsedAt: null,
   expiresAt: Date.now() + 29 * DAY_MS,
+  oauthClientId: null,
   owner: { userId: "user-2", displayName: "Ada Member", email: "ada@example.com" },
 };
 

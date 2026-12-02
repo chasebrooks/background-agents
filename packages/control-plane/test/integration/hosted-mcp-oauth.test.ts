@@ -14,7 +14,11 @@ import type {
   OAuthAuthorizationRequest,
   OAuthConsentResponse,
 } from "@open-inspect/shared/types/oauth";
-import type { PersonalAccessTokenPolicy } from "@open-inspect/shared/types/personal-access-tokens";
+import type {
+  ListPersonalAccessTokensResponse,
+  ListWorkspacePersonalAccessTokensResponse,
+  PersonalAccessTokenPolicy,
+} from "@open-inspect/shared/types/personal-access-tokens";
 import { hashToken } from "../../src/auth/crypto";
 import { OAuthAuthorizationCodeStore } from "../../src/db/oauth-authorization-codes";
 import { AutomationStore } from "../../src/db/automation-store";
@@ -1377,5 +1381,76 @@ describe("OAuth and the API policy's switches", () => {
       kind: "error",
       code: "personal_access_tokens_disabled",
     });
+  });
+});
+
+describe("apps' tokens in Access tokens", () => {
+  /** Each listed token's id and the app it was issued to. */
+  function appsOf(tokens: readonly { id: string; oauthClientId: string | null }[]) {
+    return Object.fromEntries(tokens.map((token) => [token.id, token.oauthClientId]));
+  }
+
+  it("lists each token with the app it was issued to, to its owner and to administrators", async () => {
+    const claude = await rowIdOf(await signIn());
+    const claudeCode = await rowIdOf(await signIn(["sessions.read"], CLAUDE_CODE));
+    const pasted = await rowIdOf(await pastedToken(["sessions.read"]));
+    const expected = { [claude]: CLAUDE, [claudeCode]: CLAUDE_CODE, [pasted]: null };
+
+    const own = await serviceFetch(`${BASE}/personal-access-tokens`, {
+      as: { userId: OWNER, role: "owner" },
+    });
+    expect(own.status).toBe(200);
+    expect(appsOf((await own.json<ListPersonalAccessTokensResponse>()).tokens)).toEqual(expected);
+
+    const workspace = await serviceFetch(`${BASE}/settings/personal-access-tokens`, { as: ADMIN });
+    expect(workspace.status).toBe(200);
+    expect(
+      appsOf((await workspace.json<ListWorkspacePersonalAccessTokensResponse>()).tokens)
+    ).toEqual(expected);
+  });
+
+  it("names the app in the audit event of every revocation of its token", async () => {
+    const byOwner = await rowIdOf(await signIn());
+    const byAdmin = await rowIdOf(await signIn(["sessions.read"], CLAUDE_CODE));
+    expect(
+      (
+        await serviceFetch(`${BASE}/personal-access-tokens/${byOwner}`, {
+          as: { userId: OWNER, role: "owner" },
+          method: "DELETE",
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await serviceFetch(`${BASE}/settings/personal-access-tokens/${byAdmin}`, {
+          as: ADMIN,
+          method: "DELETE",
+        })
+      ).status
+    ).toBe(200);
+    const inBulk = await rowIdOf(await signIn());
+    const pasted = await rowIdOf(await pastedToken(["sessions.read"]));
+    expect(
+      (
+        await serviceFetch(`${BASE}/members/${OWNER}/personal-access-tokens`, {
+          as: ADMIN,
+          method: "DELETE",
+        })
+      ).status
+    ).toBe(200);
+
+    const { results } = await env.DB.prepare(
+      `SELECT resource_id, metadata_json FROM authorization_audit_events
+        WHERE action = 'personal_access_token.revoked'`
+    ).all<{ resource_id: string; metadata_json: string }>();
+    expect(
+      Object.fromEntries(
+        results.map((row) => [
+          row.resource_id,
+          (JSON.parse(row.metadata_json) as { before: { oauthClientId?: string } }).before
+            .oauthClientId ?? null,
+        ])
+      )
+    ).toEqual({ [byOwner]: CLAUDE, [byAdmin]: CLAUDE_CODE, [inBulk]: CLAUDE, [pasted]: null });
   });
 });

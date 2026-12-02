@@ -124,6 +124,14 @@ const TOKEN: PersonalAccessToken = {
   expiresAt: Date.now() + 29 * DAY_MS,
   oauthClientId: null,
 };
+/** A token an app received by signing in, named as consent names it: what the app calls itself. */
+const APP_TOKEN: PersonalAccessToken = {
+  ...TOKEN,
+  id: "token-2",
+  name: "Claude Code (claude.ai)",
+  displayPrefix: "oi_pat_d4e5f6",
+  oauthClientId: "https://claude.ai/oauth/claude-code-client-metadata",
+};
 
 describe("PersonalAccessTokensSettings", () => {
   beforeEach(() => {
@@ -459,5 +467,49 @@ describe("PersonalAccessTokensSettings", () => {
 
     await waitFor(() => expect(hooks.revoke).toHaveBeenCalledWith("token-1"));
     expect(hooks.mutate).toHaveBeenCalled();
+  });
+
+  it("marks a token an app received by signing in with the app's domain, not its own name", () => {
+    hooks.tokens = [TOKEN, { ...APP_TOKEN, name: "Definitely Claude" }];
+    render(<PersonalAccessTokensSettings />);
+
+    const list = within(screen.getByRole("list", { name: "Access tokens" }));
+    const marked = list.getAllByText(/^Signed in from/);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toHaveTextContent("Signed in from claude.ai");
+    expect(marked[0]).toHaveAttribute("title", APP_TOKEN.oauthClientId);
+  });
+
+  it("says revoking an app's token disconnects the app, and revokes it", async () => {
+    hooks.tokens = [APP_TOKEN];
+    hooks.revoke.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(<PersonalAccessTokensSettings />);
+
+    await user.click(screen.getByRole("button", { name: "Revoke Claude Code (claude.ai)" }));
+    const dialog = within(screen.getByRole("alertdialog"));
+    expect(
+      dialog.getByText(
+        "Claude Code (claude.ai) stops working immediately. The app loses access until you sign it in again."
+      )
+    ).toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(hooks.revoke).toHaveBeenCalledWith("token-2"));
+  });
+
+  it("offers the MCP server's URL while MCP clients are allowed", () => {
+    render(<PersonalAccessTokensSettings />);
+    expect(screen.getByTestId("hosted-mcp-hint")).toHaveTextContent(
+      "To connect an MCP client such as Claude, add http://localhost:8787/mcp"
+    );
+  });
+
+  it.each([
+    ["MCP clients are turned off", { ...OPEN_POLICY, mcpEnabled: false }],
+    ["tokens are turned off", { ...OPEN_POLICY, enabled: false }],
+  ])("does not offer the MCP server's URL while %s", (_label, policy) => {
+    hooks.policy = policy;
+    render(<PersonalAccessTokensSettings />);
+    expect(screen.queryByTestId("hosted-mcp-hint")).not.toBeInTheDocument();
   });
 });

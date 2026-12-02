@@ -388,7 +388,7 @@ the same transaction. See [Sign-In Allowlist](../../docs/AUTH.md#sign-in-allowli
 | `/personal-access-tokens`        | GET    | The caller's tokens, newest first, without their secrets |
 | `/personal-access-tokens`        | POST   | Issue a token → `201` with the plaintext `token`, once   |
 | `/personal-access-tokens/:id`    | DELETE | Revoke one of the caller's tokens                        |
-| `/personal-access-tokens/policy` | GET    | The workspace token policy's rules                       |
+| `/personal-access-tokens/policy` | GET    | The workspace token policy's rules and `mcpEnabled`      |
 
 These routes accept only a human browser session, so a token can never issue or revoke tokens. An
 issue request names the token, its grant (`permissions`, a list of RBAC permission IDs), and its

@@ -37,6 +37,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { OAuthClientBadge } from "./oauth-client-badge";
 import { PersonalAccessTokenPermissionPicker } from "./personal-access-token-permission-picker";
 import { useSettingsUnsavedChanges } from "./settings-navigation-guard";
 import { CONTROL_PLANE_WS_URL } from "@/lib/control-plane-ws-url";
@@ -485,6 +486,7 @@ function TokensSection() {
                       <code className="font-mono text-xs text-muted-foreground">
                         {token.displayPrefix}…
                       </code>
+                      {token.oauthClientId && <OAuthClientBadge clientId={token.oauthClientId} />}
                       {expiresAt <= now && (
                         <Badge className="bg-destructive-muted text-destructive">Expired</Badge>
                       )}

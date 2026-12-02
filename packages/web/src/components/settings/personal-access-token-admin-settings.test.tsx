@@ -512,6 +512,21 @@ describe("PersonalAccessTokenAdminSettings", () => {
     expect(hooks.mutateTokens).toHaveBeenCalled();
   });
 
+  it("marks a token an app received by signing in with the app's domain", () => {
+    const clientId = "https://claude.ai/oauth/claude-code-client-metadata";
+    hooks.tokens = [
+      MEMBER_TOKEN,
+      { ...MEMBER_TOKEN, id: "token-2", name: "Claude Code (claude.ai)", oauthClientId: clientId },
+    ];
+    render(<PersonalAccessTokenAdminSettings />);
+
+    const list = within(screen.getByRole("list", { name: "Members' access tokens" }));
+    const marked = list.getAllByText(/^Signed in from/);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toHaveTextContent("Signed in from claude.ai");
+    expect(marked[0]).toHaveAttribute("title", clientId);
+  });
+
   it("revokes all of a member's tokens after confirmation", async () => {
     hooks.tokens = [MEMBER_TOKEN];
     hooks.revokeMember.mockResolvedValue(2);

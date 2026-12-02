@@ -466,16 +466,7 @@ export class PersonalAccessTokenStore {
    * Never includes a secret.
    */
   async list(userId: string): Promise<PersonalAccessToken[]> {
-    return (await this.listOwned(userId)).map((owned) => ({
-      id: owned.id,
-      name: owned.name,
-      displayPrefix: owned.displayPrefix,
-      permissions: owned.permissions,
-      createdAt: owned.createdAt,
-      lastUsedAt: owned.lastUsedAt,
-      expiresAt: owned.expiresAt,
-      oauthClientId: owned.oauthClientId,
-    }));
+    return (await this.listOwned(userId)).map(({ stepUpRequestedAt: _, ...token }) => token);
   }
 
   /**

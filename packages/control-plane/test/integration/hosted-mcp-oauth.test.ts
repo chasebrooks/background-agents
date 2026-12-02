@@ -243,6 +243,18 @@ async function tokenRows(userId = OWNER) {
   return results;
 }
 
+/** Each revocation's token, reason, and the app its audit event names. */
+async function revocationAudits() {
+  const { results } = await env.DB.prepare(
+    `SELECT resource_id, reason_code,
+            json_extract(metadata_json, '$.before.oauthClientId') AS oauth_client_id
+       FROM authorization_audit_events
+      WHERE action = 'personal_access_token.revoked'
+      ORDER BY occurred_at`
+  ).all<{ resource_id: string; reason_code: string; oauth_client_id: string | null }>();
+  return results;
+}
+
 /** The API policy as it stands, which an issue for an authorization code is checked against. */
 function currentPolicy() {
   return new PersonalAccessTokenPolicyStore(env.DB).get();
@@ -686,6 +698,7 @@ describe("OAuth sign-in", () => {
     };
     const first = await exchange(fields);
     const { access_token: token } = await first.json<{ access_token: string }>();
+    const tokenId = await rowIdOf(token);
     expect(
       (await controlPlane("/sessions", { headers: { Authorization: `Bearer ${token}` } })).status
     ).toBe(200);
@@ -697,12 +710,10 @@ describe("OAuth sign-in", () => {
     expect(
       (await controlPlane("/sessions", { headers: { Authorization: `Bearer ${token}` } })).status
     ).toBe(401);
-    // Recorded as a replay, not as the owner revoking it.
-    const revoked = await env.DB.prepare(
-      `SELECT reason_code FROM authorization_audit_events
-        WHERE action = 'personal_access_token.revoked'`
-    ).all<{ reason_code: string }>();
-    expect(revoked.results).toEqual([{ reason_code: "oauth_code_replayed" }]);
+    // Recorded as a replay, not as the owner revoking it, naming the app.
+    expect(await revocationAudits()).toEqual([
+      { resource_id: tokenId, reason_code: "oauth_code_replayed", oauth_client_id: CLAUDE },
+    ]);
   });
 
   it("refuses a malformed verifier even when it answers the challenge", async () => {
@@ -776,12 +787,8 @@ describe("OAuth sign-in", () => {
     expect(rows.map((row) => row.id)).toEqual(
       expect.arrayContaining([otherClient.id, settings.id])
     );
-    const pruned = await env.DB.prepare(
-      `SELECT resource_id, reason_code FROM authorization_audit_events
-        WHERE action = 'personal_access_token.revoked'`
-    ).all();
-    expect(pruned.results).toEqual([
-      { resource_id: expiredRow.id, reason_code: "oauth_expired_pruned" },
+    expect(await revocationAudits()).toEqual([
+      { resource_id: expiredRow.id, reason_code: "oauth_expired_pruned", oauth_client_id: CLAUDE },
     ]);
     const live = async (token: string) =>
       (await controlPlane("/sessions", { headers: { Authorization: `Bearer ${token}` } })).status;
@@ -1013,12 +1020,8 @@ describe("OAuth step-up", () => {
       (await controlPlane("/sessions", { headers: { Authorization: `Bearer ${token}` } })).status;
     expect(await live(deviceA)).toBe(401);
     for (const token of [deviceB, claude, pasted, steppedUp]) expect(await live(token)).toBe(200);
-    const replaced = await env.DB.prepare(
-      `SELECT resource_id, reason_code FROM authorization_audit_events
-        WHERE action = 'personal_access_token.revoked'`
-    ).all();
-    expect(replaced.results).toEqual([
-      { resource_id: rowA.id, reason_code: "oauth_step_up_replaced" },
+    expect(await revocationAudits()).toEqual([
+      { resource_id: rowA.id, reason_code: "oauth_step_up_replaced", oauth_client_id: CLAUDE_CODE },
     ]);
   });
 

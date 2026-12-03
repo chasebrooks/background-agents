@@ -166,6 +166,57 @@ describe("teams and the model list with a token", () => {
     await expect(models.json()).resolves.toMatchObject({ enabledModels: expect.any(Array) });
   });
 
+  it("report no team capability a token cannot act on, while the browser keeps them", async () => {
+    const led = (
+      await new TeamStore(env.DB).create({ slug: "led", name: "Led", joinPolicy: "open" })
+    ).id;
+    await new TeamMembershipStore(env.DB).add(led, OWNER, "lead");
+    type MeTeams = {
+      capabilities: { canListAllTeams: boolean };
+      teams: { id: string; capabilities: Record<string, boolean> }[];
+    };
+    const capabilitiesOf = (body: MeTeams) =>
+      body.teams.find((team) => team.id === led)!.capabilities;
+    // The sole lead cannot leave, so canLeave is false for the browser too; it is not listed here.
+    const managing = [
+      "canEditMetadata",
+      "canManageMembers",
+      "canManageRepositories",
+      "canManageBindings",
+      "canManageAutomations",
+      "canManageEnvironments",
+      "canManageSecrets",
+      "canArchive",
+    ];
+
+    const browser = capabilitiesOf(
+      await (
+        await serviceFetch(`${BASE}/me/teams`, { as: { userId: OWNER, role: "member" } })
+      ).json<MeTeams>()
+    );
+    for (const capability of managing) expect(browser[capability], capability).toBe(true);
+
+    const token = await issueToken(OWNER, ["sessions.create", "environments.read"]);
+    const viaToken = capabilitiesOf(await (await withToken(token, "/me/teams")).json<MeTeams>());
+    for (const capability of [...managing, "canJoin", "canLeave"]) {
+      expect(viaToken[capability], capability).toBe(false);
+    }
+    // Reads stay, gated on the grant: environments through GET /environments, not sessions.
+    expect(viaToken.canReadTeamEnvironments).toBe(true);
+    expect(viaToken.canReadTeamSessions).toBe(false);
+
+    // Listing every team's sessions (GET /sessions?scope=all) accepts a token as it does the
+    // browser, so the workspace capability is the owner's either way.
+    const adminBrowser = await (
+      await serviceFetch(`${BASE}/me/teams`, { as: { userId: ADMIN, role: "administrator" } })
+    ).json<MeTeams>();
+    const adminToken = await (
+      await withToken(await issueToken(ADMIN, ["sessions.create"]), "/me/teams")
+    ).json<MeTeams>();
+    expect(adminBrowser.capabilities.canListAllTeams).toBe(true);
+    expect(adminToken.capabilities.canListAllTeams).toBe(true);
+  });
+
   it("are refused when the owner does not hold sessions.create, though the token was granted it", async () => {
     const token = await issueToken(VIEWER, ["sessions.create"]);
     for (const path of ["/me/teams", "/model-preferences"]) {

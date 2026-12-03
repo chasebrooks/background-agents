@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   resolveTeamAccess,
   resolveWorkspaceTeamAccess,
+  type TeamCapabilities,
 } from "@open-inspect/shared/types/team-access";
 import {
   createTeamRequestSchema,
@@ -171,8 +172,36 @@ async function listTeams(request: Request, _env: Env, _params: object, ctx: Requ
   });
 }
 
+/**
+ * A team's capabilities as a token can act on them. Joining, leaving, editing, archiving, and
+ * managing a team's members, repositories, bindings, automations, environments, and secrets go
+ * through routes that refuse tokens, so a token never has them, whatever its owner's team role.
+ * The reads stay: each is gated on a permission the grant narrows, and a token reaches it through
+ * a route that accepts tokens (`GET /sessions`, `/repos`, `/environments`, `/automations`).
+ */
+function tokenReachableTeamCapabilities(
+  capabilities: TeamCapabilities,
+  viaToken: boolean
+): TeamCapabilities {
+  if (!viaToken) return capabilities;
+  return {
+    ...capabilities,
+    canJoin: false,
+    canLeave: false,
+    canEditMetadata: false,
+    canManageMembers: false,
+    canManageRepositories: false,
+    canManageBindings: false,
+    canManageAutomations: false,
+    canManageEnvironments: false,
+    canManageSecrets: false,
+    canArchive: false,
+  };
+}
+
 async function meTeams(_request: Request, _env: Env, _params: object, ctx: RequestContext) {
   // The one team route that admits a token, which reads its owner's teams within its grant.
+  const viaToken = ctx.principal?.kind === "personal-access-token";
   const subject =
     ctx.principal?.kind === "personal-access-token" && ctx.authorization
       ? subjectOf(ctx.principal.userId, ctx.authorization)
@@ -188,19 +217,25 @@ async function meTeams(_request: Request, _env: Env, _params: object, ctx: Reque
   const { requireTeamOnCreate } = await new TeamSettingsStore(ctx.db).get();
   return json({
     requireTeamOnCreate,
+    // Listing every team's sessions is `GET /sessions?scope=all`, which a token reaches with
+    // sessions.read as a browser user does, so this one is the owner's for both.
     capabilities: resolveWorkspaceTeamAccess(subject),
     teams: await Promise.all(
-      teams.map(async (team) => ({
-        ...(await responseTeam(
+      teams.map(async (team) => {
+        const response = await responseTeam(
           ctx,
           team,
           memberships,
           leadCounts.get(team.id) ?? 0,
           memberCounts.get(team.id) ?? 0,
           subject
-        )),
-        role: memberships.get(team.id),
-      }))
+        );
+        return {
+          ...response,
+          capabilities: tokenReachableTeamCapabilities(response.capabilities, viaToken),
+          role: memberships.get(team.id),
+        };
+      })
     ),
   });
 }

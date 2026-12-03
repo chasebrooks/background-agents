@@ -78,11 +78,16 @@ const sessionsQuerySchema = z.object({
   cursor: z.string().min(1, { error: "Invalid cursor" }).optional(),
 });
 
+/** The browser user, or the token's owner, a team route acts for; only `/me/teams` admits tokens. */
 function viewer(ctx: RequestContext) {
-  if (ctx.principal?.kind !== "user" || !ctx.authorization)
+  const principal = ctx.principal;
+  if (
+    (principal?.kind !== "user" && principal?.kind !== "personal-access-token") ||
+    !ctx.authorization
+  )
     throw new Error("Team route not admitted");
   return {
-    userId: ctx.principal.userId,
+    userId: principal.userId,
     roleKey: ctx.authorization.role.key,
     suspended: ctx.authorization.suspendedAt !== null,
     permissions: ctx.authorization.permissions,
@@ -477,7 +482,14 @@ const membersManage = policy(requireTeam("canManageMembers"));
 const archive = policy(requireTeam("canArchive"));
 teamRoutes.get(
   "/me/teams",
-  admit({ ...SCM_AGNOSTIC_USER_OR_SERVICE_ROUTE, ...PRIVATE, authorization: ACTIVE_USER }),
+  admit({
+    ...SCM_AGNOSTIC_USER_OR_SERVICE_ROUTE,
+    ...PRIVATE,
+    authorization: ACTIVE_USER,
+    // Every active browser user reads their teams. A token reads them only to choose where a new
+    // session goes, so it needs sessions.create; browser users are unaffected.
+    personalAccessTokens: { accept: true, requires: ["sessions.create"] },
+  }),
   (c) => dispatch(c, meTeams)
 );
 teamRoutes.get("/teams", policy(ACTIVE_USER), (c) => dispatch(c, listTeams));

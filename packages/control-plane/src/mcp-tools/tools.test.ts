@@ -16,7 +16,8 @@ import { ControlPlaneError, MISSING_PERMISSION_HINT, type ControlPlaneClient } f
 import { callTool } from "./registration";
 import { PERMISSION_IDS } from "@open-inspect/shared/rbac";
 import { TOOL_READ_SCOPES } from "./permissions";
-import { TOOLS, type ToolDefinition } from "./tools";
+import type { ToolDefinition } from "./definition";
+import { TOOLS } from "./tools";
 import { fakeToolClient as fakeClient } from "./tool-surface.test-support";
 
 function tool(name: string): ToolDefinition {

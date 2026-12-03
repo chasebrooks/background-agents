@@ -49,8 +49,6 @@ import { DISCOVERY_TOOLS } from "./discovery";
 import { SKILL_TOOLS } from "./skill-tools";
 import { automationTargetsSchema, NO_FURTHER_NEEDS, targetUse } from "./permissions";
 
-export type { ToolDefinition } from "./definition";
-
 /**
  * Page caps, matching what the control-plane handlers themselves enforce.
  * Asking past a server cap is silently clamped, which reads as a short page
@@ -268,7 +266,8 @@ export const TOOLS: ToolDefinition[] = [
       "branch so the session starts from it. Returns the sessionId; follow progress with " +
       "get_session and get_session_events, and steer with send_prompt. Target one repository " +
       "(repo_owner and repo_name, optionally branch) or one environment, not both; with neither, " +
-      "the session has no repository. Not idempotent: if the call fails without returning a " +
+      "the session has no repository. list_session_targets lists the targets each of the " +
+      "owner's teams can use, and list_models the models. Not idempotent: if the call fails without returning a " +
       "sessionId, look for the session with list_sessions before creating another.",
     inputSchema: {
       prompt: promptContent,
@@ -292,8 +291,9 @@ export const TOOLS: ToolDefinition[] = [
         .min(1)
         .optional()
         .describe(
-          "Team (team_…) that will own the session, which the owner must belong to. Required " +
-            "where the workspace requires a team on creation; omitted, the session is personal."
+          "Team (team_…) that will own the session, which the owner must belong to, from " +
+            "list_session_targets. Its target must be one the team can use. Required where the " +
+            "workspace requires a team on creation; omitted, the session belongs to no team."
         ),
       visibility: sessionVisibilitySchema
         .optional()
@@ -306,12 +306,15 @@ export const TOOLS: ToolDefinition[] = [
         .string()
         .min(1)
         .optional()
-        .describe("Model the session uses. Defaults to the installation's default model."),
+        .describe(
+          "Model the session uses, an id from list_models for the same harness. Defaults to the " +
+            "deployment's default model."
+        ),
       reasoning_effort: z
         .string()
         .min(1)
         .optional()
-        .describe("Reasoning effort, where the selected model takes one"),
+        .describe("Reasoning effort, one of the model's reasoningEfforts from list_models"),
     },
     run: async (client, args) => {
       const created = z.object({ sessionId: z.string().min(1) }).safeParse(

@@ -18,6 +18,11 @@ import { z } from "zod";
 export interface ToolNeeds {
   readonly needed: readonly PermissionId[];
   readonly lookUp: readonly PermissionId[];
+  /**
+   * What a challenge for this call also asks for, where the user can grant it: what the step the
+   * call prepares for will need, so one sign-in covers both. Never a reason to challenge by itself.
+   */
+  readonly alongside?: readonly PermissionId[];
 }
 
 /** A call that needs nothing beyond its tool's own scopes. */

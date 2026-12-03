@@ -194,11 +194,13 @@ from it, and steer it while it runs.
 
 - `list_session_targets` lists where a session can start, as the web UI's new-session picker does:
   each of your teams with the repositories and environments its sessions can use, and, unless the
-  workspace requires a team, what a session without a team can use. It takes an optional `team_id`,
-  a `search` term, and a `limit` per list (50 by default, at most 200), and reports how many
-  matched. `list_models` lists the enabled models a `harness` can run, with their reasoning efforts.
-  Both need `sessions.create`: a token reads your teams and the model list only to choose where a
-  new session goes.
+  workspace requires a team, what a session without a team can use. A team granted every repository
+  is listed as `"all"`, meaning `allRepositories`. It takes an optional `team_id`, a `search` term,
+  and a `limit` per list (50 by default, at most 200), reports how many matched, and keeps the whole
+  answer small enough for a client to hold. `list_models` lists the enabled models a `harness` can
+  run, with their reasoning efforts. Both need `sessions.create`: a token reads your teams and the
+  model list only to choose where a new session goes. An OAuth connection asked to step up for
+  either is asked for everything starting a session takes, so one sign-in covers both.
 - `create_session` takes the first prompt and a target: one repository (`repo_owner`, `repo_name`,
   and an optional `branch` to start from) or one `environment_id`. It also takes an optional
   `team_id`, `visibility`, `title`, `harness`, `model`, and `reasoning_effort`. It creates the

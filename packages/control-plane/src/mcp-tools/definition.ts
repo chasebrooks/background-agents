@@ -52,6 +52,8 @@ interface ToolSpec<Shape extends z.ZodRawShape> extends Omit<
   inputSchema: Shape;
   /** What else a call may need that the tool cannot know in advance, in words. */
   alternatives?: string;
+  /** See `ToolNeeds.alongside`: asked for only when a call is challenged for something else. */
+  askAlongside?: readonly PersonalAccessTokenGrantablePermission[];
   /**
    * Further permissions a call needs for its targets: those its arguments name, or those the
    * control plane must look up.
@@ -74,7 +76,7 @@ export function defineTool<const Shape extends z.ZodRawShape>(
   spec: ToolSpec<Shape>
 ): ToolDefinition {
   const schema = z.object(spec.inputSchema);
-  const { alternatives, targetNeeds, ...rest } = spec;
+  const { alternatives, targetNeeds, askAlongside, ...rest } = spec;
   return {
     ...rest,
     requires: alternatives ? `${listed(spec.scopes)}, plus ${alternatives}` : listed(spec.scopes),
@@ -84,7 +86,11 @@ export function defineTool<const Shape extends z.ZodRawShape>(
       const further = targetNeeds
         ? await targetNeeds(client, parsed.data, grant)
         : NO_FURTHER_NEEDS;
-      return { needed: [...spec.scopes, ...further.needed], lookUp: further.lookUp };
+      return {
+        needed: [...spec.scopes, ...further.needed],
+        lookUp: further.lookUp,
+        ...(askAlongside ? { alongside: askAlongside } : {}),
+      };
     },
     run: async (client, args) => spec.run(client, schema.parse(args)),
   };

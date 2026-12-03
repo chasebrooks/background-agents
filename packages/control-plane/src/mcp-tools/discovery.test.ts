@@ -1,8 +1,10 @@
 import { getHarnessReasoningConfig } from "@open-inspect/shared/harnesses";
 import { DEFAULT_ENABLED_MODELS } from "@open-inspect/shared/models";
+import { PERSONAL_ACCESS_TOKEN_HAND_OFF_PERMISSIONS } from "@open-inspect/shared/types/personal-access-tokens";
 import { describe, expect, it } from "vitest";
 import { ControlPlaneError } from "./client";
-import { TOOLS, type ToolDefinition } from "./tools";
+import type { ToolDefinition } from "./definition";
+import { TOOLS } from "./tools";
 import { fakeToolClient } from "./tool-surface.test-support";
 
 function tool(name: string): ToolDefinition {
@@ -61,13 +63,16 @@ function environment(id: string, name: string, repositories: string[]) {
 }
 
 /**
- * A control plane serving the picker's routes: `/me/teams`, and per scope (a team id, or
- * `workspace` for a session without a team) the repositories and environments it can use.
+ * A control plane serving the picker's routes: `/me/teams`; the installation's repositories
+ * (`GET /repos`), by default every repository a team was granted; the workspace's own environments;
+ * and per team, the repositories and environments its sessions can use.
  */
 function catalog(options: {
   requireTeamOnCreate?: boolean;
   teams: ReturnType<typeof team>[];
-  scopes: Record<
+  installation?: string[];
+  workspaceEnvironments?: ReturnType<typeof environment>[];
+  scopes?: Record<
     string,
     {
       repos: string[];
@@ -76,6 +81,10 @@ function catalog(options: {
     }
   >;
 }) {
+  const scopes = options.scopes ?? {};
+  const installation = options.installation ?? [
+    ...new Set(Object.values(scopes).flatMap((scope) => scope.repos)),
+  ];
   return fakeToolClient({
     get: (path, query) => {
       const params = (query ?? {}) as { teamId?: string; ownerTeamId?: string };
@@ -86,25 +95,37 @@ function catalog(options: {
           teams: options.teams,
         };
       }
-      const scope =
-        params.teamId ?? (params.ownerTeamId === "null" || path === "/repos" ? "workspace" : null);
-      const served = scope === null ? undefined : options.scopes[scope];
+      if (params.teamId === undefined) {
+        if (path === "/repos") return { repos: installation.map(repo), cached: true };
+        if (path === "/environments" && params.ownerTeamId === "null") {
+          return { environments: options.workspaceEnvironments ?? [] };
+        }
+        throw new Error(`unexpected ${path} ${JSON.stringify(query)}`);
+      }
+      const served = scopes[params.teamId];
       if (!served) throw new Error(`unexpected ${path} ${JSON.stringify(query)}`);
       if (path === "/repos") {
         return {
           repos: served.repos.map(repo),
-          ...(params.teamId
-            ? { teamHasRepositoryGrants: served.teamHasRepositoryGrants ?? true }
-            : {}),
+          teamHasRepositoryGrants: served.teamHasRepositoryGrants ?? served.repos.length > 0,
           cached: true,
         };
       }
-      if (path === "/environments") {
-        return { environments: served.environments ?? [], total: served.environments?.length ?? 0 };
-      }
-      throw new Error(`unexpected ${path}`);
+      return { environments: served.environments ?? [] };
     },
   });
+}
+
+/** Run list_session_targets and read its compact JSON answer. */
+async function targets(
+  client: ReturnType<typeof fakeToolClient>["client"],
+  args: Record<string, unknown> = {}
+) {
+  const answer = await tool("list_session_targets").run(client, args);
+  expect(typeof answer).toBe("string");
+  // Compact: the answer's size is what decides whether a client can hold it.
+  expect(answer).not.toContain("\n");
+  return JSON.parse(answer as string);
 }
 
 describe("list_session_targets", () => {
@@ -115,23 +136,21 @@ describe("list_session_targets", () => {
         team("team_old", { archivedAt: 5 }),
         team("team_data"),
       ],
+      installation: ["acme/web", "acme/api", "acme/warehouse", "acme/docs"],
+      workspaceEnvironments: [environment("env_docs", "Docs", ["acme/docs"])],
       scopes: {
         team_web: {
           repos: ["acme/web", "acme/api"],
           environments: [environment("env_web", "Web stack", ["acme/web", "acme/api"])],
         },
         team_data: { repos: ["acme/warehouse"] },
-        workspace: {
-          repos: ["acme/web", "acme/api", "acme/warehouse", "acme/docs"],
-          environments: [environment("env_docs", "Docs", ["acme/docs"])],
-        },
       },
     });
 
-    const result = await tool("list_session_targets").run(client, {});
-
-    expect(result).toEqual({
+    await expect(targets(client)).resolves.toEqual({
       requireTeamOnCreate: false,
+      allRepositories: ["acme/web", "acme/api", "acme/warehouse", "acme/docs"],
+      allRepositoryCount: 4,
       teams: [
         {
           id: "team_web",
@@ -157,8 +176,7 @@ describe("list_session_targets", () => {
         },
       ],
       withoutTeam: {
-        repositories: ["acme/web", "acme/api", "acme/warehouse", "acme/docs"],
-        repositoryCount: 4,
+        repositories: "all",
         environments: [{ id: "env_docs", name: "Docs", repositories: ["acme/docs"] }],
         environmentCount: 1,
       },
@@ -167,34 +185,77 @@ describe("list_session_targets", () => {
     // environments. The archived team is never read.
     expect(get).toHaveBeenCalledWith("/repos", { teamId: "team_web" });
     expect(get).toHaveBeenCalledWith("/environments", { teamId: "team_web" });
-    expect(get).toHaveBeenCalledWith("/repos", undefined);
     expect(get).toHaveBeenCalledWith("/environments", { ownerTeamId: "null" });
     expect(get).not.toHaveBeenCalledWith("/repos", { teamId: "team_old" });
+  });
+
+  it("lists a team granted the whole installation as all, rather than every repository again", async () => {
+    const installation = ["acme/web", "acme/api", "acme/docs"];
+    const { client } = catalog({
+      requireTeamOnCreate: true,
+      teams: [team("team_all"), team("team_web")],
+      installation,
+      scopes: { team_all: { repos: installation }, team_web: { repos: ["acme/web"] } },
+    });
+
+    const result = await targets(client);
+    expect(result.allRepositories).toEqual(installation);
+    expect(result.teams[0]).toMatchObject({ id: "team_all", repositories: "all" });
+    expect(result.teams[0]).not.toHaveProperty("repositoryCount");
+    expect(result.teams[1]).toMatchObject({ repositories: ["acme/web"], repositoryCount: 1 });
+    expect(result).not.toHaveProperty("withoutTeam");
+  });
+
+  it("reads the whole catalog alone before the teams', so a cold cache is filled once", async () => {
+    let release: () => void = () => {};
+    const whole = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { client: served } = catalog({
+      teams: [team("team_web"), team("team_data")],
+      scopes: { team_web: { repos: ["acme/web"] }, team_data: { repos: ["acme/data"] } },
+    });
+    const started: string[] = [];
+    const { client } = fakeToolClient({
+      get: async (path, query) => {
+        started.push(`${path} ${JSON.stringify(query ?? null)}`);
+        if (path === "/repos" && query === undefined) await whole;
+        return served.get(path, query as Record<string, string>);
+      },
+    });
+
+    const answer = targets(client);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual(["/me/teams null", "/repos null"]);
+    release();
+    await expect(answer).resolves.toHaveProperty("teams");
+    expect(started.length).toBeGreaterThan(2);
   });
 
   it("leaves out the no-team bucket where the workspace requires a team", async () => {
     const { client, get } = catalog({
       requireTeamOnCreate: true,
       teams: [team("team_web")],
+      installation: ["acme/web", "acme/api"],
       scopes: { team_web: { repos: ["acme/web"] } },
     });
 
-    const result = (await tool("list_session_targets").run(client, {})) as Record<string, unknown>;
+    const result = await targets(client);
 
     expect(result.requireTeamOnCreate).toBe(true);
     expect(result).not.toHaveProperty("withoutTeam");
+    expect(result).not.toHaveProperty("allRepositories");
     expect(result.teams).toHaveLength(1);
-    expect(get).not.toHaveBeenCalledWith("/repos", undefined);
     expect(get).not.toHaveBeenCalledWith("/environments", { ownerTeamId: "null" });
   });
 
   it("is one flat list for an owner in no team", async () => {
     const { client } = catalog({
       teams: [team("team_old", { archivedAt: 5 })],
-      scopes: { workspace: { repos: ["acme/web"] } },
+      installation: ["acme/web"],
     });
 
-    await expect(tool("list_session_targets").run(client, {})).resolves.toEqual({
+    await expect(targets(client)).resolves.toEqual({
       requireTeamOnCreate: false,
       repositories: ["acme/web"],
       repositoryCount: 1,
@@ -204,7 +265,7 @@ describe("list_session_targets", () => {
   });
 
   it("says why no session can be created where a team is required and the owner is in none", async () => {
-    const { client, get } = catalog({ requireTeamOnCreate: true, teams: [], scopes: {} });
+    const { client, get } = catalog({ requireTeamOnCreate: true, teams: [] });
 
     await expect(tool("list_session_targets").run(client, {})).rejects.toThrow(
       /requires every new session to belong to a team, and the token's owner is not a member of any active team/
@@ -215,13 +276,12 @@ describe("list_session_targets", () => {
   it("lists one team on request, and refuses a team the owner does not belong to", async () => {
     const { client, get } = catalog({
       teams: [team("team_web"), team("team_data"), team("team_old", { archivedAt: 5 })],
-      scopes: { team_web: { repos: ["acme/web"] }, workspace: { repos: [] } },
+      installation: ["acme/web", "acme/data"],
+      scopes: { team_web: { repos: ["acme/web"] } },
     });
 
-    const result = (await tool("list_session_targets").run(client, { team_id: "team_web" })) as {
-      teams: { id: string }[];
-    };
-    expect(result.teams.map((entry) => entry.id)).toEqual(["team_web"]);
+    const result = await targets(client, { team_id: "team_web" });
+    expect(result.teams.map((entry: { id: string }) => entry.id)).toEqual(["team_web"]);
     expect(result).not.toHaveProperty("withoutTeam");
     expect(get).not.toHaveBeenCalledWith("/repos", { teamId: "team_data" });
 
@@ -235,6 +295,7 @@ describe("list_session_targets", () => {
   it("narrows by search, cuts each list to the limit, and says what it cut", async () => {
     const { client } = catalog({
       teams: [team("team_web")],
+      installation: ["acme/web", "acme/Web-admin", "acme/api", "acme/web-docs", "acme/other"],
       scopes: {
         team_web: {
           repos: ["acme/web", "acme/Web-admin", "acme/api", "acme/web-docs"],
@@ -248,10 +309,7 @@ describe("list_session_targets", () => {
       requireTeamOnCreate: true,
     });
 
-    const narrowed = (await tool("list_session_targets").run(client, {
-      search: "  WEB ",
-      limit: 2,
-    })) as { teams: Record<string, unknown>[]; truncated?: string };
+    const narrowed = await targets(client, { search: "  WEB ", limit: 2 });
 
     expect(narrowed.teams[0]).toMatchObject({
       repositories: ["acme/web", "acme/Web-admin"],
@@ -263,14 +321,48 @@ describe("list_session_targets", () => {
       ],
       environmentCount: 2,
     });
-    expect(narrowed.truncated).toMatch(/cut to limit/);
+    expect(narrowed.truncated).toMatch(/raise limit \(at most 200\)/);
 
-    const whole = (await tool("list_session_targets").run(client, {})) as Record<string, unknown>;
-    expect(whole).not.toHaveProperty("truncated");
+    await expect(targets(client)).resolves.not.toHaveProperty("truncated");
+  });
+
+  it("stays well under a client's result limit for a worst-case catalog, and says so", async () => {
+    // Ten teams, each granted its own 300 long-named repositories and 50 environments of 10
+    // repositories, plus a 3,000-repository installation, all at the largest limit.
+    const long = (team: number, index: number) =>
+      `${"o".repeat(39)}/team-${team}-repository-${index}-${"n".repeat(60)}`;
+    const scopes = Object.fromEntries(
+      Array.from({ length: 10 }, (_, teamIndex) => {
+        const repos = Array.from({ length: 300 }, (_, index) => long(teamIndex, index));
+        return [
+          `team_${teamIndex}`,
+          {
+            repos,
+            environments: Array.from({ length: 50 }, (_, index) =>
+              environment(`env_${teamIndex}_${index}`, `Environment ${index}`, repos.slice(0, 10))
+            ),
+          },
+        ];
+      })
+    );
+    const { client } = catalog({
+      teams: Object.keys(scopes).map((id) => team(id)),
+      scopes,
+      workspaceEnvironments: scopes.team_0!.environments,
+    });
+
+    const answer = (await tool("list_session_targets").run(client, { limit: 200 })) as string;
+
+    expect(answer.length).toBeLessThan(110_000);
+    const result = JSON.parse(answer);
+    expect(result.truncated).toMatch(/Narrow with search or team_id\.$/);
+    expect(result.truncated).not.toMatch(/raise limit/);
+    // Counts still say how many matched where a list was cut.
+    expect(result.teams.at(-1).repositoryCount).toBe(300);
   });
 
   it("caps limit as the description states", async () => {
-    const { client, get } = catalog({ teams: [], scopes: {} });
+    const { client, get } = catalog({ teams: [] });
     await expect(tool("list_session_targets").run(client, { limit: 201 })).rejects.toThrow();
     await expect(tool("list_session_targets").run(client, { limit: 0 })).rejects.toThrow();
     expect(get).not.toHaveBeenCalled();
@@ -280,33 +372,30 @@ describe("list_session_targets", () => {
     const { client } = catalog({
       requireTeamOnCreate: true,
       teams: [team("team_new")],
+      installation: ["acme/web"],
       scopes: { team_new: { repos: [], teamHasRepositoryGrants: false } },
     });
 
-    const result = (await tool("list_session_targets").run(client, {})) as {
-      teams: Record<string, unknown>[];
-    };
-    expect(result.teams[0]).toMatchObject({ note: "This team has no repository grants." });
+    const result = await targets(client);
+    expect(result.teams[0]).toMatchObject({
+      repositories: [],
+      note: "This team has no repository grants.",
+    });
   });
 
-  it("says it is not supported where the source control provider does not serve the catalogs", async () => {
-    const { client } = fakeToolClient({
+  it("passes a refusal through, as the other tools do: a provider's 501, or what the token lacks", async () => {
+    const unsupported = new ControlPlaneError(
+      `GET /repos returned 501: {"error":"SCM provider 'gitlab' is not implemented in this deployment."}`,
+      501
+    );
+    const { client: gitlab } = fakeToolClient({
       get: (path) => {
         if (path === "/me/teams") return { requireTeamOnCreate: false, teams: [] };
-        throw new ControlPlaneError(
-          `GET ${path} returned 501: {"error":"SCM provider 'gitlab' is not implemented in this deployment."}`,
-          501
-        );
+        throw unsupported;
       },
     });
+    await expect(tool("list_session_targets").run(gitlab, {})).rejects.toBe(unsupported);
 
-    await expect(tool("list_session_targets").run(client, {})).rejects.toThrow(
-      "Listing session targets is not supported on this deployment: its source control provider " +
-        "does not implement GET /repos yet."
-    );
-  });
-
-  it("passes any other refusal through, naming what the token lacks", async () => {
     const refusal = new ControlPlaneError(
       "GET /me/teams returned 403: {}\nThis token was not granted sessions.create",
       403
@@ -319,11 +408,12 @@ describe("list_session_targets", () => {
     await expect(tool("list_session_targets").run(client, {})).rejects.toBe(refusal);
   });
 
-  it("needs sessions.create beside the catalog reads", async () => {
+  it("needs sessions.create beside the catalog reads, and asks for handing off work alongside", async () => {
     const { client } = fakeToolClient({});
     await expect(tool("list_session_targets").needs(client, {}, [])).resolves.toEqual({
       needed: ["sessions.create", "repositories.read", "environments.read"],
       lookUp: [],
+      alongside: PERSONAL_ACCESS_TOKEN_HAND_OFF_PERMISSIONS,
     });
   });
 });
@@ -340,7 +430,7 @@ describe("list_models", () => {
       harness: string;
       models: { id: string; provider: string; reasoningEfforts?: string[] }[];
     };
-    expect(get).toHaveBeenCalledWith("/model-preferences", undefined);
+    expect(get).toHaveBeenCalledWith("/model-preferences");
     expect(built.harness).toBe("opencode");
     expect(built.models.map((model) => model.id)).toEqual([
       "anthropic/claude-sonnet-4-6",
@@ -386,16 +476,14 @@ describe("list_models", () => {
     });
   });
 
-  it("says it is not supported where the source control provider does not serve it", async () => {
+  it("passes a provider's 501 through, as the other tools do", async () => {
+    const unsupported = new ControlPlaneError("GET /model-preferences returned 501: {}", 501);
     const { client } = fakeToolClient({
-      get: (path) => {
-        throw new ControlPlaneError(`GET ${path} returned 501: {}`, 501);
+      get: () => {
+        throw unsupported;
       },
     });
-    await expect(tool("list_models").run(client, {})).rejects.toThrow(
-      "Listing models is not supported on this deployment: its source control provider does not " +
-        "implement GET /model-preferences yet."
-    );
+    await expect(tool("list_models").run(client, {})).rejects.toBe(unsupported);
   });
 
   it("needs sessions.create", async () => {
@@ -403,6 +491,7 @@ describe("list_models", () => {
     await expect(tool("list_models").needs(client, {}, [])).resolves.toEqual({
       needed: ["sessions.create"],
       lookUp: [],
+      alongside: PERSONAL_ACCESS_TOKEN_HAND_OFF_PERMISSIONS,
     });
   });
 });

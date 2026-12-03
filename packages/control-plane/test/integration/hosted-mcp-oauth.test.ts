@@ -14,10 +14,11 @@ import type {
   OAuthAuthorizationRequest,
   OAuthConsentResponse,
 } from "@open-inspect/shared/types/oauth";
-import type {
-  ListPersonalAccessTokensResponse,
-  ListWorkspacePersonalAccessTokensResponse,
-  PersonalAccessTokenPolicy,
+import {
+  PERSONAL_ACCESS_TOKEN_HAND_OFF_PERMISSIONS,
+  type ListPersonalAccessTokensResponse,
+  type ListWorkspacePersonalAccessTokensResponse,
+  type PersonalAccessTokenPolicy,
 } from "@open-inspect/shared/types/personal-access-tokens";
 import { hashToken } from "../../src/auth/crypto";
 import { OAuthAuthorizationCodeStore } from "../../src/db/oauth-authorization-codes";
@@ -949,43 +950,45 @@ describe("OAuth step-up", () => {
     expect(scope.split(" ")).not.toContain("repositories.use");
   });
 
-  it("asks a read-only connection for sessions.create when it looks for where to start a session", async () => {
+  it("asks a read-only connection, finding where to start a session, for everything starting one takes, once", async () => {
     const readOnly = ["automations.read", "sessions.read", "skills.read"] as const;
     const token = await signIn([...readOnly]);
     const scopeOf = (response: Response) =>
-      /scope="([^"]*)"/.exec(response.headers.get("WWW-Authenticate")!)![1].split(" ").sort();
+      /scope="([^"]*)"/.exec(response.headers.get("WWW-Authenticate")!)![1].split(" ");
+    const handOff = [...readOnly, ...PERSONAL_ACCESS_TOKEN_HAND_OFF_PERMISSIONS];
 
-    const targets = await callTool(token, "list_session_targets", {});
-    expect(targets.status).toBe(403);
-    expect(scopeOf(targets)).toEqual(
-      [...readOnly, "environments.read", "repositories.read", "sessions.create"].sort()
-    );
+    // Either discovery tool is refused for sessions.create, and the challenge also asks for what
+    // creating a session takes: the consent page's Hand off work.
     const models = await callTool(token, "list_models", {});
     expect(models.status).toBe(403);
-    expect(scopeOf(models)).toEqual([...readOnly, "sessions.create"].sort());
+    expect(models.headers.get("WWW-Authenticate")).toContain('error="insufficient_scope"');
+    expect(scopeOf(models).sort()).toEqual([...new Set(handOff)].sort());
+    const targets = await callTool(token, "list_session_targets", {});
+    expect(targets.status).toBe(403);
+    const scope = scopeOf(targets);
+    expect(scope.sort()).toEqual([...new Set(handOff)].sort());
 
-    // Signing in again to hand off work replaces the challenged token, and the new one reads them.
-    const handOffScope = [
-      ...readOnly,
-      "sessions.create",
-      "sessions.collaborate",
-      "repositories.read",
-      "repositories.use",
-      "environments.read",
-      "environments.use",
-    ] as PermissionId[];
-    const { request, verifier } = await authorizationRequest({ scope: handOffScope.join(" ") });
+    // The client signs in again with the challenge's own scope, and the user approves what the
+    // consent page offers by default. It replaces the challenged token.
+    const { request, verifier } = await authorizationRequest({ scope: scope.join(" ") });
     const consent = await check(request);
-    expect(consent).toMatchObject({ kind: "consent", replaces: { id: await rowIdOf(token) } });
-    const handOff = await tokenFor(
-      request,
-      verifier,
-      handOffScope,
-      consent.kind === "consent" ? (consent.replaces?.id ?? null) : null
-    );
-    expect((await callTool(handOff, "list_session_targets", {})).status).toBe(200);
-    const listed = await callTool(handOff, "list_models", {});
-    expect(listed.status).toBe(200);
+    if (consent.kind !== "consent") throw new Error("expected the consent page");
+    expect([...consent.requested].sort()).toEqual(scope.sort());
+    expect(consent.replaces?.id).toBe(await rowIdOf(token));
+    const stepped = await tokenFor(request, verifier, consent.requested, consent.replaces!.id);
+
+    // Finding a target and starting a session there take no further sign-in.
+    for (const [name, args] of [
+      ["list_models", {}],
+      ["list_session_targets", {}],
+      ["create_session", { prompt: "Start", repo_owner: "acme", repo_name: "web" }],
+      ["create_session", { prompt: "Start", environment_id: "env_1" }],
+    ] as const) {
+      const response = await callTool(stepped, name, args);
+      expect(response.status, name).toBe(200);
+      expect(response.headers.get("WWW-Authenticate"), name).toBeNull();
+    }
+    const listed = await callTool(stepped, "list_models", {});
     expect(await listed.text()).not.toContain('"isError":true');
   });
 

@@ -254,6 +254,8 @@ describe("the discovery tools over /mcp", () => {
     expect(result.isError).toBeFalsy();
     expect(JSON.parse(textOf(result))).toEqual({
       requireTeamOnCreate: false,
+      allRepositories: ["acme/repo-1", "acme/repo-2"],
+      allRepositoryCount: 2,
       teams: [
         {
           id: teamId,
@@ -267,8 +269,7 @@ describe("the discovery tools over /mcp", () => {
         },
       ],
       withoutTeam: {
-        repositories: ["acme/repo-1", "acme/repo-2"],
-        repositoryCount: 2,
+        repositories: "all",
         environments: [
           { id: "env_workspace", name: "env_workspace", repositories: ["acme/repo-2"] },
         ],
@@ -318,19 +319,18 @@ describe("the discovery tools over /mcp", () => {
     await client.close();
   });
 
-  it("say they are not supported on a GitLab deployment", async () => {
+  it("pass a GitLab deployment's refusal through, as the other tools do", async () => {
     const client = await connect(await issueToken(OWNER, [...TARGET_READS]), {
       ...env,
       SCM_PROVIDER: "gitlab",
     });
     const targets = await client.callTool({ name: "list_session_targets", arguments: {} });
     expect(targets.isError).toBe(true);
-    expect(textOf(targets)).toContain(
-      "Listing session targets is not supported on this deployment"
-    );
+    expect(textOf(targets)).toContain("GET /repos returned 501");
+    expect(textOf(targets)).toContain("SCM provider 'gitlab' is not implemented");
     const models = await client.callTool({ name: "list_models", arguments: {} });
     expect(models.isError).toBe(true);
-    expect(textOf(models)).toContain("Listing models is not supported on this deployment");
+    expect(textOf(models)).toContain("GET /model-preferences returned 501");
     await client.close();
   });
 });

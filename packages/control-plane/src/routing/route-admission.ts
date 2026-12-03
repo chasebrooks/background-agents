@@ -1,5 +1,6 @@
 /** Framework-neutral authentication and authorization for a matched route. */
 
+import type { PermissionId } from "@open-inspect/shared/rbac";
 import { authenticate, isAuthError } from "../auth/authenticate";
 import { canonicalUserIdOf, type Principal } from "../auth/principal";
 import { PersonalAccessTokenStore } from "../db/personal-access-tokens";
@@ -365,7 +366,9 @@ function enforceServiceRouteAuthorization(
 }
 
 async function enforcePermissionRequirement(
-  requirement: Extract<RouteAuthorizationRequirement, { kind: "permission" }>,
+  requirement:
+    | Extract<RouteAuthorizationRequirement, { kind: "permission" }>
+    | { kind: "personal-access-token-permission"; permission: PermissionId },
   ctx: RequestContext,
   evidence: AuthorizationEvidence
 ): Promise<AuthorizationFailure | null> {
@@ -596,7 +599,7 @@ async function enforceRouteAuthorization(
   if (principal.kind === "personal-access-token") {
     for (const permission of personalAccessTokenRequirements(policy.personalAccessTokens)) {
       const failure = await enforcePermissionRequirement(
-        { kind: "permission", permission },
+        { kind: "personal-access-token-permission", permission },
         ctx,
         evidence
       );

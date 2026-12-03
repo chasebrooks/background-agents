@@ -256,9 +256,16 @@ describe("personal access token admission", () => {
       permission: "sessions.create",
     });
     expect(audits).toHaveLength(1);
-    expect(JSON.parse(String(audits[0]?.[10]))).toMatchObject({
+    const metadata = JSON.parse(String(audits[0]?.[10]));
+    expect(metadata).toMatchObject({
       personalAccessTokenId: "token-1",
       responseCode: "permission_required",
+      requiredPermission: "sessions.create",
+    });
+    // Recorded as the opt-in's requirement of a token, not as one the route makes of everyone.
+    expect(metadata.requirements.at(-1)).toEqual({
+      kind: "personal-access-token-permission",
+      permission: "sessions.create",
     });
   });
 

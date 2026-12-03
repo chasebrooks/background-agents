@@ -78,20 +78,22 @@ const sessionsQuerySchema = z.object({
   cursor: z.string().min(1, { error: "Invalid cursor" }).optional(),
 });
 
-/** The browser user, or the token's owner, a team route acts for; only `/me/teams` admits tokens. */
-function viewer(ctx: RequestContext) {
-  const principal = ctx.principal;
-  if (
-    (principal?.kind !== "user" && principal?.kind !== "personal-access-token") ||
-    !ctx.authorization
-  )
-    throw new Error("Team route not admitted");
+type TeamViewer = ReturnType<typeof subjectOf>;
+
+function subjectOf(userId: string, authorization: NonNullable<RequestContext["authorization"]>) {
   return {
-    userId: principal.userId,
-    roleKey: ctx.authorization.role.key,
-    suspended: ctx.authorization.suspendedAt !== null,
-    permissions: ctx.authorization.permissions,
+    userId,
+    roleKey: authorization.role.key,
+    suspended: authorization.suspendedAt !== null,
+    permissions: authorization.permissions,
   };
+}
+
+/** The browser user a team route acts for. */
+function viewer(ctx: RequestContext): TeamViewer {
+  if (ctx.principal?.kind !== "user" || !ctx.authorization)
+    throw new Error("Team route not admitted");
+  return subjectOf(ctx.principal.userId, ctx.authorization);
 }
 
 async function responseTeam(
@@ -99,9 +101,9 @@ async function responseTeam(
   team: Team,
   memberships?: ReadonlyMap<string, TeamRole>,
   leadCount?: number,
-  memberCount?: number
+  memberCount?: number,
+  subject: TeamViewer = viewer(ctx)
 ) {
-  const subject = viewer(ctx);
   const store = new TeamMembershipStore(ctx.db);
   const roles = memberships ?? (await store.listForUser(subject.userId));
   return {
@@ -170,7 +172,11 @@ async function listTeams(request: Request, _env: Env, _params: object, ctx: Requ
 }
 
 async function meTeams(_request: Request, _env: Env, _params: object, ctx: RequestContext) {
-  const subject = viewer(ctx);
+  // The one team route that admits a token, which reads its owner's teams within its grant.
+  const subject =
+    ctx.principal?.kind === "personal-access-token" && ctx.authorization
+      ? subjectOf(ctx.principal.userId, ctx.authorization)
+      : viewer(ctx);
   const membershipStore = new TeamMembershipStore(ctx.db);
   const memberships = await membershipStore.listForUser(subject.userId);
   const teams = await new TeamStore(ctx.db).list({
@@ -190,7 +196,8 @@ async function meTeams(_request: Request, _env: Env, _params: object, ctx: Reque
           team,
           memberships,
           leadCounts.get(team.id) ?? 0,
-          memberCounts.get(team.id) ?? 0
+          memberCounts.get(team.id) ?? 0,
+          subject
         )),
         role: memberships.get(team.id),
       }))

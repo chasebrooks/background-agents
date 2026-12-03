@@ -54,6 +54,7 @@ import { MAX_SESSION_TITLE_LENGTH } from "../session/title";
 import { costReport, dashboardSchema, reliabilityReport } from "./analytics";
 import { ControlPlaneError, type ControlPlaneClient } from "./client";
 import { defineTool, parseResponse, type ToolDefinition } from "./definition";
+import { DISCOVERY_TOOLS } from "./discovery";
 import { automationTargetsSchema, NO_FURTHER_NEEDS, targetUse } from "./permissions";
 
 export type { ToolDefinition } from "./definition";
@@ -346,6 +347,8 @@ export const TOOLS: ToolDefinition[] = [
           `/${encodeURIComponent(args.revision_id)}/files/${encodeURIComponent(args.file_id)}`
       ),
   }),
+  // Where a new session can go, and the models it can run: read before create_session.
+  ...DISCOVERY_TOOLS,
   defineTool({
     name: "create_session",
     scopes: ["sessions.create", "sessions.read", "sessions.collaborate"],

@@ -949,6 +949,46 @@ describe("OAuth step-up", () => {
     expect(scope.split(" ")).not.toContain("repositories.use");
   });
 
+  it("asks a read-only connection for sessions.create when it looks for where to start a session", async () => {
+    const readOnly = ["automations.read", "sessions.read", "skills.read"] as const;
+    const token = await signIn([...readOnly]);
+    const scopeOf = (response: Response) =>
+      /scope="([^"]*)"/.exec(response.headers.get("WWW-Authenticate")!)![1].split(" ").sort();
+
+    const targets = await callTool(token, "list_session_targets", {});
+    expect(targets.status).toBe(403);
+    expect(scopeOf(targets)).toEqual(
+      [...readOnly, "environments.read", "repositories.read", "sessions.create"].sort()
+    );
+    const models = await callTool(token, "list_models", {});
+    expect(models.status).toBe(403);
+    expect(scopeOf(models)).toEqual([...readOnly, "sessions.create"].sort());
+
+    // Signing in again to hand off work replaces the challenged token, and the new one reads them.
+    const handOffScope = [
+      ...readOnly,
+      "sessions.create",
+      "sessions.collaborate",
+      "repositories.read",
+      "repositories.use",
+      "environments.read",
+      "environments.use",
+    ] as PermissionId[];
+    const { request, verifier } = await authorizationRequest({ scope: handOffScope.join(" ") });
+    const consent = await check(request);
+    expect(consent).toMatchObject({ kind: "consent", replaces: { id: await rowIdOf(token) } });
+    const handOff = await tokenFor(
+      request,
+      verifier,
+      handOffScope,
+      consent.kind === "consent" ? (consent.replaces?.id ?? null) : null
+    );
+    expect((await callTool(handOff, "list_session_targets", {})).status).toBe(200);
+    const listed = await callTool(handOff, "list_models", {});
+    expect(listed.status).toBe(200);
+    expect(await listed.text()).not.toContain('"isError":true');
+  });
+
   it("gives a pasted token a tool error rather than a challenge", async () => {
     const { sessionName } = await initSession({ userId: OWNER });
     const token = await pastedToken(["sessions.read"]);
@@ -1309,6 +1349,12 @@ describe("OAuth step-up", () => {
     // The user could not grant it, so signing in again would only end at the same refusal.
     expect(prompt.status).toBe(200);
     expect(await prompt.text()).toContain('"isError":true');
+    // Nor can a viewer create sessions, so discovery names what is missing instead.
+    const models = await callTool(token, "list_models", {});
+    expect(models.status).toBe(200);
+    const text = await models.text();
+    expect(text).toContain('"isError":true');
+    expect(text).toContain("sessions.create");
   });
 });
 

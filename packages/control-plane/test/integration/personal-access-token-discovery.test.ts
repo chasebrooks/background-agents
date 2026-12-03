@@ -2,20 +2,24 @@
  * The reads the new-session picker makes, with a personal access token and without one, through the
  * deployed Worker against real D1: teams and the model list, which every browser user reads and a
  * token reads only with sessions.create, and the repository and environment catalogs, which a token
- * reads with their own read permissions.
+ * reads with their own read permissions. Then the discovery tools over `/mcp`, which call them.
  */
 
-import { env } from "cloudflare:test";
+import { createExecutionContext, env, SELF } from "cloudflare:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AuthorizationService } from "../../src/authorization/service";
 import { EnvironmentStore } from "../../src/db/environments";
 import { TeamMembershipStore } from "../../src/db/team-memberships";
 import { TeamRepositoryGrantStore } from "../../src/db/team-repository-grants";
+import { TeamSettingsStore } from "../../src/db/team-settings";
 import { TeamStore } from "../../src/db/teams";
 import { REPOS_CACHE_KEY, reposCacheIdentity } from "../../src/repos/cache";
 import { cleanD1Tables } from "./cleanup";
-import { seedActiveUser, serviceFetch } from "./helpers";
+import { routeRequest, seedActiveUser, serviceFetch } from "./helpers";
 import {
+  ADMIN,
   BASE,
   expectRefusal,
   issueToken,
@@ -216,5 +220,117 @@ describe("the catalogs with a token", () => {
     for (const path of [`/repos?teamId=${otherTeamId}`, `/environments?teamId=${otherTeamId}`]) {
       expect((await withToken(reader, path)).status, path).toBe(404);
     }
+  });
+});
+
+/** A real MCP client on `/mcp` with `token`, against a Worker with the given bindings. */
+async function connect(token: string, bindings: typeof env = env): Promise<Client> {
+  const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
+    fetch: (url, init) =>
+      bindings === env
+        ? SELF.fetch(url, { ...init, signal: undefined })
+        : routeRequest(
+            new Request(url, { ...init, signal: undefined }),
+            bindings,
+            createExecutionContext()
+          ),
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  });
+  const client = new Client({ name: "integration", version: "0" });
+  await client.connect(transport);
+  return client;
+}
+
+function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
+  const [first] = result.content as { type: string; text: string }[];
+  return first?.text ?? "";
+}
+
+describe("the discovery tools over /mcp", () => {
+  it("list the owner's teams with their targets, and what a session without a team can use", async () => {
+    const client = await connect(await issueToken(OWNER, [...TARGET_READS]));
+
+    const result = await client.callTool({ name: "list_session_targets", arguments: {} });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse(textOf(result))).toEqual({
+      requireTeamOnCreate: false,
+      teams: [
+        {
+          id: teamId,
+          name: "Web",
+          defaultVisibility: expect.any(String),
+          defaultEnvironmentId: null,
+          repositories: ["acme/repo-1"],
+          repositoryCount: 1,
+          environments: [{ id: "env_web", name: "env_web", repositories: ["acme/repo-1"] }],
+          environmentCount: 1,
+        },
+      ],
+      withoutTeam: {
+        repositories: ["acme/repo-1", "acme/repo-2"],
+        repositoryCount: 2,
+        environments: [
+          { id: "env_workspace", name: "env_workspace", repositories: ["acme/repo-2"] },
+        ],
+        environmentCount: 1,
+      },
+    });
+    await client.close();
+  });
+
+  it("leave out what a session without a team can use where the workspace requires a team", async () => {
+    await new TeamSettingsStore(env.DB).set({ requireTeamOnCreate: true });
+    const client = await connect(await issueToken(OWNER, [...TARGET_READS]));
+    const result = JSON.parse(
+      textOf(await client.callTool({ name: "list_session_targets", arguments: {} }))
+    );
+    expect(result.requireTeamOnCreate).toBe(true);
+    expect(result).not.toHaveProperty("withoutTeam");
+
+    // An owner in no team, even an administrator, is told why they cannot create a session.
+    const outsider = await connect(await issueToken(ADMIN, [...TARGET_READS]));
+    const refused = await outsider.callTool({ name: "list_session_targets", arguments: {} });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain("requires every new session to belong to a team");
+    await client.close();
+    await outsider.close();
+  });
+
+  it("list the enabled models", async () => {
+    const client = await connect(await issueToken(OWNER, ["sessions.create"]));
+    const result = await client.callTool({ name: "list_models", arguments: {} });
+    expect(result.isError).toBeFalsy();
+    const { harness, models } = JSON.parse(textOf(result));
+    expect(harness).toBe("opencode");
+    expect(models.length).toBeGreaterThan(0);
+    await client.close();
+  });
+
+  it("name sessions.create to a token without it", async () => {
+    const client = await connect(
+      await issueToken(OWNER, ["sessions.read", ...TARGET_READS.slice(1)])
+    );
+    for (const name of ["list_session_targets", "list_models"]) {
+      const result = await client.callTool({ name, arguments: {} });
+      expect(result.isError, name).toBe(true);
+      expect(textOf(result), name).toContain("This token was not granted sessions.create");
+    }
+    await client.close();
+  });
+
+  it("say they are not supported on a GitLab deployment", async () => {
+    const client = await connect(await issueToken(OWNER, [...TARGET_READS]), {
+      ...env,
+      SCM_PROVIDER: "gitlab",
+    });
+    const targets = await client.callTool({ name: "list_session_targets", arguments: {} });
+    expect(targets.isError).toBe(true);
+    expect(textOf(targets)).toContain(
+      "Listing session targets is not supported on this deployment"
+    );
+    const models = await client.callTool({ name: "list_models", arguments: {} });
+    expect(models.isError).toBe(true);
+    expect(textOf(models)).toContain("Listing models is not supported on this deployment");
+    await client.close();
   });
 });

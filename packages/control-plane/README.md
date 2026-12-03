@@ -854,7 +854,9 @@ pins this list, so adding to it is a visible change:
   `PATCH /sessions/:id/title`
 - reading child sessions: `GET /sessions/:id/children` and `/sessions/:id/children/:childId`
 - what a new session is started from: `GET /me/teams` and `GET /model-preferences`, which a token
-  reaches only with `sessions.create`, and `GET /repos` and `GET /environments`
+  reaches only with `sessions.create`, and `GET /repos` and `GET /environments`. For a token,
+  `/me/teams` reports only capabilities it can act on: no team management, team repositories only
+  with `repositories.read`, and `canListAllTeams` only with `sessions.read`
 - reading automations: `GET /automations` and `/automations/:id{,/invocations,/runs/:runId}`
 - reading skills: `GET /skills` and `/skills/:id`
 - reading the analytics dashboard: `GET /analytics/dashboard`

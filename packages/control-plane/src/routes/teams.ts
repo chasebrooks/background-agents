@@ -1,4 +1,4 @@
-import { isWorkspaceAdmin } from "@open-inspect/shared/rbac";
+import { isWorkspaceAdmin, type PermissionId } from "@open-inspect/shared/rbac";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
@@ -176,16 +176,21 @@ async function listTeams(request: Request, _env: Env, _params: object, ctx: Requ
  * A team's capabilities as a token can act on them. Joining, leaving, editing, archiving, and
  * managing a team's members, repositories, bindings, automations, environments, and secrets go
  * through routes that refuse tokens, so a token never has them, whatever its owner's team role.
- * The reads stay: each is gated on a permission the grant narrows, and a token reaches it through
- * a route that accepts tokens (`GET /sessions`, `/repos`, `/environments`, `/automations`).
+ * The reads stay, each as far as the grant reaches the route that serves it to a token
+ * (`GET /sessions`, `/repos`, `/environments`, `/automations`). A browser user reads a team's
+ * repository grants through the team's own routes, without `repositories.read`, so for a token
+ * that capability is also narrowed to `repositories.read`, which `GET /repos` requires.
  */
 function tokenReachableTeamCapabilities(
   capabilities: TeamCapabilities,
-  viaToken: boolean
+  viaToken: boolean,
+  permissions: readonly PermissionId[]
 ): TeamCapabilities {
   if (!viaToken) return capabilities;
   return {
     ...capabilities,
+    canReadTeamRepositories:
+      capabilities.canReadTeamRepositories && permissions.includes("repositories.read"),
     canJoin: false,
     canLeave: false,
     canEditMetadata: false,
@@ -196,6 +201,22 @@ function tokenReachableTeamCapabilities(
     canManageEnvironments: false,
     canManageSecrets: false,
     canArchive: false,
+  };
+}
+
+/**
+ * The workspace capability as a token can act on it. Listing every team's sessions is
+ * `GET /sessions?scope=all`, which needs `sessions.read`. A browser administrator always holds
+ * it, but a token's grant may leave it out.
+ */
+function tokenReachableWorkspaceCapabilities(
+  capabilities: ReturnType<typeof resolveWorkspaceTeamAccess>,
+  viaToken: boolean,
+  permissions: readonly PermissionId[]
+): ReturnType<typeof resolveWorkspaceTeamAccess> {
+  if (!viaToken) return capabilities;
+  return {
+    canListAllTeams: capabilities.canListAllTeams && permissions.includes("sessions.read"),
   };
 }
 
@@ -217,9 +238,11 @@ async function meTeams(_request: Request, _env: Env, _params: object, ctx: Reque
   const { requireTeamOnCreate } = await new TeamSettingsStore(ctx.db).get();
   return json({
     requireTeamOnCreate,
-    // Listing every team's sessions is `GET /sessions?scope=all`, which a token reaches with
-    // sessions.read as a browser user does, so this one is the owner's for both.
-    capabilities: resolveWorkspaceTeamAccess(subject),
+    capabilities: tokenReachableWorkspaceCapabilities(
+      resolveWorkspaceTeamAccess(subject),
+      viaToken,
+      subject.permissions
+    ),
     teams: await Promise.all(
       teams.map(async (team) => {
         const response = await responseTeam(
@@ -232,7 +255,11 @@ async function meTeams(_request: Request, _env: Env, _params: object, ctx: Reque
         );
         return {
           ...response,
-          capabilities: tokenReachableTeamCapabilities(response.capabilities, viaToken),
+          capabilities: tokenReachableTeamCapabilities(
+            response.capabilities,
+            viaToken,
+            subject.permissions
+          ),
           role: memberships.get(team.id),
         };
       })

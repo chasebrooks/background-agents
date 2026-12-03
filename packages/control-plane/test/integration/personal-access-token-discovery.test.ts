@@ -204,17 +204,30 @@ describe("teams and the model list with a token", () => {
     // Reads stay, gated on the grant: environments through GET /environments, not sessions.
     expect(viaToken.canReadTeamEnvironments).toBe(true);
     expect(viaToken.canReadTeamSessions).toBe(false);
+    // The browser reads a team's repositories through its own route, on membership alone. A
+    // token reads them through GET /repos, so only with repositories.read.
+    expect(browser.canReadTeamRepositories).toBe(true);
+    expect(viaToken.canReadTeamRepositories).toBe(false);
+    const repositoryReader = await issueToken(OWNER, ["sessions.create", "repositories.read"]);
+    expect(
+      capabilitiesOf(await (await withToken(repositoryReader, "/me/teams")).json<MeTeams>())
+        .canReadTeamRepositories
+    ).toBe(true);
 
-    // Listing every team's sessions (GET /sessions?scope=all) accepts a token as it does the
-    // browser, so the workspace capability is the owner's either way.
+    // Listing every team's sessions is GET /sessions?scope=all, which needs sessions.read: an
+    // administrator's browser always holds it, an administrator's token only if granted it.
     const adminBrowser = await (
       await serviceFetch(`${BASE}/me/teams`, { as: { userId: ADMIN, role: "administrator" } })
     ).json<MeTeams>();
-    const adminToken = await (
+    const adminCreator = await (
       await withToken(await issueToken(ADMIN, ["sessions.create"]), "/me/teams")
     ).json<MeTeams>();
+    const adminReader = await (
+      await withToken(await issueToken(ADMIN, ["sessions.create", "sessions.read"]), "/me/teams")
+    ).json<MeTeams>();
     expect(adminBrowser.capabilities.canListAllTeams).toBe(true);
-    expect(adminToken.capabilities.canListAllTeams).toBe(true);
+    expect(adminCreator.capabilities.canListAllTeams).toBe(false);
+    expect(adminReader.capabilities.canListAllTeams).toBe(true);
   });
 
   it("are refused when the owner does not hold sessions.create, though the token was granted it", async () => {

@@ -206,6 +206,24 @@ describe("list_session_targets", () => {
     expect(result).not.toHaveProperty("withoutTeam");
   });
 
+  it("lists a team's own repositories when the catalog changed between reads, though the counts match", async () => {
+    // The whole read saw acme/a and acme/b; a refresh then replaced acme/b with acme/c before the
+    // team read, which was granted everything.
+    const { client } = catalog({
+      requireTeamOnCreate: true,
+      teams: [team("team_all")],
+      installation: ["acme/a", "acme/b"],
+      scopes: { team_all: { repos: ["acme/a", "acme/c"] } },
+    });
+
+    const result = await targets(client);
+    expect(result.teams[0]).toMatchObject({
+      repositories: ["acme/a", "acme/c"],
+      repositoryCount: 2,
+    });
+    expect(result).not.toHaveProperty("allRepositories");
+  });
+
   it("reads the whole catalog alone before the teams', so a cold cache is filled once", async () => {
     let release: () => void = () => {};
     const whole = new Promise<void>((resolve) => {

@@ -305,14 +305,16 @@ export const DISCOVERY_TOOLS: ToolDefinition[] = [
         });
       }
 
-      // A team whose catalog is the whole installation's lists "all" rather than the same
-      // repositories again. Its catalog is drawn from the same cache, so the same count is the
-      // same repositories.
+      // A team whose catalog is exactly the whole installation's lists "all" rather than the same
+      // repositories again. Each read takes the cache as it stands then, and a refresh between
+      // them can change it, so the names are compared, not just how many there are.
+      const allNames = new Set(all.fullNames);
       const grantedAll = teamCatalogs.map(
         ([repositories]) =>
-          all.fullNames.length > 0 &&
+          allNames.size > 0 &&
           repositories.granted !== false &&
-          repositories.fullNames.length === all.fullNames.length
+          new Set(repositories.fullNames).size === allNames.size &&
+          repositories.fullNames.every((fullName) => allNames.has(fullName))
       );
       const allRepositories =
         withoutTeam || grantedAll.some(Boolean) ? lists.repositories(all.fullNames) : null;

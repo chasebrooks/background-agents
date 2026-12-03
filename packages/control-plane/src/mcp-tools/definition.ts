@@ -1,6 +1,7 @@
 /**
- * How a tool is written: the shape the registry holds, and the one place a tool's typed handler is
- * erased into it. Kept apart from the registry so the tools can live in more than one module.
+ * How a tool is written: the shape the registry holds, the one place a tool's typed handler is
+ * erased into it, and the arguments tools in more than one module take. Kept apart from the
+ * registry so the tools can live in more than one module.
  */
 
 import type { PermissionId } from "@open-inspect/shared/rbac";
@@ -101,3 +102,19 @@ export function parseResponse<Schema extends z.ZodType>(
   }
   return parsed.data;
 }
+
+// Arguments more than one module's tools take.
+
+/** Every paged tool takes the same continuation argument. */
+export const cursor = z
+  .string()
+  .optional()
+  .describe("Continuation cursor from a previous page of this same call");
+
+export const repoOwner = z
+  .string()
+  .min(1)
+  .describe(
+    "Repository owner. May contain `/` where the provider nests namespaces, as GitLab subgroups do."
+  );
+export const repoName = z.string().min(1).describe("Repository name, a single path segment");

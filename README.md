@@ -243,10 +243,10 @@ Interact with agents from wherever your team already works:
   per-repo. See [GitHub integration](docs/integrations/GITHUB.md)
 - **Linear Bot** — Mention or assign the agent on an issue to start a coding session, post progress
   activities, and link the resulting PR. See [Linear integration](docs/integrations/LINEAR.md)
-- **MCP Server** — The control plane serves MCP at `/mcp`, so Claude Code or another MCP client can
-  read sessions and automation runs, and optionally start and steer sessions, create and run
-  automations, or import skills, signing in with OAuth or with a personal access token. See
-  [MCP server](packages/docs/content/docs/integrations/mcp-server.mdx)
+- **MCP Server** — The web app serves MCP at `/mcp` and forwards each request to the control plane,
+  so Claude Code or another MCP client can read sessions and automation runs, and optionally start
+  and steer sessions, create and run automations, or import skills, signing in with OAuth or with a
+  personal access token. See [MCP server](packages/docs/content/docs/integrations/mcp-server.mdx)
 - **Webhooks** — Trigger sessions from any external system via authenticated HTTP POST
 
 ### Automations

@@ -4,11 +4,16 @@ New features, integrations, and notable improvements to Open-Inspect — newest 
 
 ## December 13, 2026
 
-**The local MCP server is removed.** `packages/mcp-server`, deprecated since the control plane began
-serving the same tools at `/mcp`, is gone. If you registered it with
-`OPEN_INSPECT_CONTROL_PLANE_URL` and `OPEN_INSPECT_TOKEN`, replace that entry with the hosted URL:
-`claude mcp add --transport http open-inspect https://<your-open-inspect-url>/mcp`, and sign in with
-OAuth or add `--header "Authorization: Bearer oi_pat_..."` to keep using your token. See
+**The local MCP server is removed.** `packages/mcp-server`, deprecated since your OpenInspect web
+app began serving the same tools at `/mcp`, is gone. If you registered it with
+`OPEN_INSPECT_CONTROL_PLANE_URL` and `OPEN_INSPECT_TOKEN`, run `claude mcp remove open-inspect`
+(with the `-s` scope you added it in), then
+`claude mcp add --transport http open-inspect https://<your-open-inspect-web-app>/mcp`, and sign in
+with OAuth or add `--header "Authorization: Bearer oi_pat_..."` to keep using your token. Use the
+web app's URL, not the control plane URL you set before: the control plane does not answer `/mcp`
+itself, and **Settings › Access tokens** shows the exact URL. One behaviour differs: on the hosted
+server, cancelling a tool call that writes in several steps, such as `create_session` or a skill
+import, does not stop its later steps. See
 [MCP server](packages/docs/content/docs/integrations/mcp-server.mdx).
 
 ## December 11, 2026

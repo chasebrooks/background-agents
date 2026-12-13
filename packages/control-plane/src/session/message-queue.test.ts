@@ -1157,6 +1157,37 @@ describe("SessionMessageQueue", () => {
     }
   );
 
+  it("batches a compatible prompt queued during the model-policy await", async () => {
+    const h = buildQueue();
+    const lead = createMessage({ id: "msg-1", author_canonical_user_id: "user-1" });
+    const companion = createMessage({
+      id: "msg-2",
+      content: "and this",
+      author_canonical_user_id: "user-1",
+      created_at: 1001,
+    });
+    h.wsManager.getSandboxSocket.mockReturnValue({ readyState: 1 } as WebSocket);
+    h.repository.getNextPendingMessage.mockReturnValue(lead);
+    h.repository.listPendingMessages.mockReturnValue([lead]);
+    h.checkPromptModel.mockImplementationOnce(async () => {
+      h.repository.listPendingMessages.mockReturnValue([lead, companion]);
+      return null;
+    });
+
+    await h.queue.processMessageQueue();
+
+    expect(h.readBatchMode).toHaveBeenCalledExactlyOnceWith("user-1");
+    expect(h.repository.startMessageProcessing).toHaveBeenCalledExactlyOnceWith(
+      "msg-1",
+      expect.any(Number),
+      expect.any(Array),
+      [
+        expect.objectContaining({ member_id: "msg-1" }),
+        expect.objectContaining({ member_id: "msg-2" }),
+      ]
+    );
+  });
+
   it.each(["cancelled", "archived"] as const)(
     "does not dispatch queued work for a %s session",
     async (status) => {

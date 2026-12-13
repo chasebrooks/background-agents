@@ -759,8 +759,8 @@ export class SessionMessageQueue {
     const kind = batchKindOf(lead);
     if (!kind) return false;
     if (this.messageRepository.getBatchMembers(lead.id).length > 0) return false;
-    // Skip the preference read when nothing could join the lead anyway.
-    if (!this.planBatchFor(lead)) return false;
+    // Read even when nothing could join the lead yet: the batch is chosen at claim time, after the
+    // model-policy await, and takes whatever is pending by then.
     const userId =
       kind === "web"
         ? (lead.author_canonical_user_id ?? null)

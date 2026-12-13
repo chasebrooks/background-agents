@@ -13,6 +13,7 @@ relatedCode:
   - docs/HOW_IT_WORKS.md
   - packages/shared/src/types/session-activity.ts
   - packages/web/src/components/queued-prompt-stack.tsx
+  - packages/control-plane/src/session/prompt-batch.ts
   - packages/web/src/components/session-prompt-composer.tsx
   - packages/control-plane/src/routes/session-runtime-proxy.ts
 ---
@@ -23,7 +24,7 @@ These actions require access to the specific session as well as the relevant wor
 
 ## Sending a follow-up while a turn runs
 
-You can send a prompt at any time. If the agent is still working on an earlier prompt, the new one is queued and runs after the current turn ends. Prompts run in the order you sent them:
+You can send a prompt at any time. If the agent is still working on an earlier prompt, the new one is queued and runs after the current turn ends. With [batch mode](#batch-mode) off, prompts run one at a time in the order you sent them:
 
 ```text
 Prompt 1 (processing) -> Prompt 2 (queued) -> Prompt 3 (queued)
@@ -55,6 +56,18 @@ sequenceDiagram
 
 A session may hold at most 50 unfinished (pending or processing) prompts; see [Limits](/reference/limits).
 
+### Batch mode
+
+Batch mode is a per-user switch in the header of the queued prompts stack, and it is on by default. It applies to all your sessions, including new ones, until you change it. With it on, when the agent finishes a turn, the oldest queued prompt starts the next turn and takes every compatible queued prompt with it, so the agent reads them all before it acts:
+
+- **Your web prompts:** all of your own queued prompts with the same model and reasoning effort run as one turn. They follow your setting.
+- **PR feedback:** all queued [PR Feedback Autofix](/integrations/github#pr-feedback-autofix) feedback for the same pull request runs as one turn, across reviewers. It follows the session owner's setting.
+- **Everything else runs one at a time:** Slack, Linear, GitHub mentions, automations, child sessions, and prompts sent with a personal access token or the MCP server.
+
+Web prompts and PR feedback never share a turn. A batch stops growing before it would exceed the limits of a single prompt (64,000 characters and 6 attachments for web prompts, 200,000 bytes for PR feedback); the rest stay queued for the next turn. The timeline shows each original prompt as its own card, followed by one agent reply.
+
+A change applies from the next turn, including to prompts already queued. Because the oldest prompt picks the batch, a later prompt of the same kind can run before an earlier prompt of another kind; no prompt waits more turns than it would with batch mode off.
+
 While a turn runs the composer placeholder changes to "Add a follow-up..." and the send button reads "Queue". Queued prompts stack above the composer in run order, each row marked with a clock icon. Each row has a "Remove queued prompt" button if you have the `sessions.lifecycle` permission. Removing a prompt puts its text back in the composer so you can edit it and send it again.
 
 Unsent text, including a removed queued prompt restored into the composer, is saved in tab-scoped `sessionStorage` for your account and this session. It survives reloads in that tab, stays after a failed send, and clears after a successful send. Retrying an unchanged restored draft reuses an unconfirmed send's request identity; editing the text starts a new request identity. See [The composer](/sessions/session-page#the-composer) for storage and sign-out behavior.
@@ -78,7 +91,7 @@ Avoid restating the original task or sending "any update?" style prompts. They q
 
 While a prompt is running, a red stop button appears in the composer for people with `sessions.lifecycle`. Its tooltip reads "Stop current prompt; queued prompts will continue", and that is exactly what it does:
 
-- The running turn is interrupted.
+- The running turn is interrupted. If it is a batch, every prompt in it stops.
 - Anything already committed or written in the sandbox stays as it is.
 - Prompts in the queue are not removed. The next queued prompt starts.
 

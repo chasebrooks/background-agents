@@ -46,6 +46,17 @@ export class ParticipantRepository {
     return row === undefined ? null : parseParticipantRow(row);
   }
 
+  /** The session owner's account, or null when the owner has none recorded. */
+  getOwnerCanonicalUserId(): string | null {
+    const result = this.sql.exec(
+      `SELECT canonical_user_id FROM participants
+       WHERE role = 'owner' AND canonical_user_id IS NOT NULL
+       ORDER BY joined_at ASC LIMIT 1`
+    );
+    const row = result.toArray()[0] as { canonical_user_id?: unknown } | undefined;
+    return typeof row?.canonical_user_id === "string" ? row.canonical_user_id : null;
+  }
+
   createParticipant(data: CreateParticipantData): void {
     this.sql.exec(
       `INSERT INTO participants (id, user_id, canonical_user_id, scm_user_id, scm_login, scm_name, scm_email, role, joined_at)

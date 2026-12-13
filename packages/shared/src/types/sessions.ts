@@ -274,6 +274,16 @@ export interface Session {
   readState?: SessionReadState;
 }
 
+/** A queued prompt that batch mode delivered in another message's turn. */
+export const batchedSessionMessageSchema = z.object({
+  id: z.string(),
+  authorId: z.string(),
+  content: z.string(),
+  attachments: resolvedSessionAttachmentsSchema.nullable(),
+  createdAt: z.number(),
+});
+export type BatchedSessionMessage = z.infer<typeof batchedSessionMessageSchema>;
+
 export const sessionMessageSchema = z.object({
   id: z.string(),
   authorId: z.string(),
@@ -284,6 +294,11 @@ export const sessionMessageSchema = z.object({
   createdAt: z.number(),
   startedAt: z.number().nullable(),
   completedAt: z.number().nullable(),
+  /**
+   * The other queued prompts this message's turn delivered in batch mode, in queue order. They
+   * share its status and timing; absent when the turn delivered this message alone.
+   */
+  batchedMessages: z.array(batchedSessionMessageSchema).optional(),
 });
 export type SessionMessage = z.infer<typeof sessionMessageSchema>;
 

@@ -76,6 +76,7 @@ import { requireRepoSecretsEncryptionKey } from "../env-validation";
 import type { Env, ClientInfo } from "../types";
 import type { SessionRow } from "./types";
 import type { SqlDatabase } from "../db/sql-database";
+import { PromptQueuePreferenceStore } from "../db/prompt-queue-preferences";
 import type { BackgroundTasks } from "../platform-ports";
 import type { SessionPlatform } from "./platform";
 import { SessionCoreRepository } from "./session-core-repository";
@@ -583,7 +584,9 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
           scope: "mcp",
           messageId,
         });
-    }
+    },
+    async (canonicalUserId) =>
+      (await new PromptQueuePreferenceStore(db).get(canonicalUserId)).batchMode
   );
 
   // Tier 7 — services over the queue and lifecycle.

@@ -17,10 +17,16 @@ import { MAX_UNFINISHED_PROMPTS } from "@open-inspect/shared/types/prompts";
 import type { ManagedMcpExecution } from "@open-inspect/shared/types/integrations";
 import type { ClientInfo } from "../types";
 import type { MessageStatus } from "@open-inspect/shared/types/sessions";
-import type { MessageRow, ParticipantRow, SessionRow, SessionAttachmentRow } from "./types";
+import type {
+  MessageBatchMemberRow,
+  MessageRow,
+  ParticipantRow,
+  SessionRow,
+  SessionAttachmentRow,
+} from "./types";
 import type { SessionCoreRepository } from "./session-core-repository";
 import type { ParticipantRepository } from "./participant-repository";
-import type { MessageRepository } from "./message-repository";
+import type { MessageRepository, PromptRequestMatch } from "./message-repository";
 import type { SandboxCommandTarget, SessionWebSocketManager } from "./websocket-manager";
 import type { ParticipantService } from "./participant-service";
 import type { CallbackNotificationService } from "./callback-notification-service";
@@ -161,6 +167,21 @@ it("creates a canonical SHA-256 web prompt fingerprint", async () => {
   ).resolves.toBe(fingerprint);
 });
 
+function mockPromptRequest(
+  h: {
+    repository: {
+      findPromptRequest: { mockReturnValue(value: PromptRequestMatch | null): unknown };
+    };
+  },
+  row: MessageRow | null
+): void {
+  h.repository.findPromptRequest.mockReturnValue(
+    row
+      ? { messageId: row.id, authorId: row.author_id, requestFingerprint: row.request_fingerprint }
+      : null
+  );
+}
+
 function buildQueue(
   mayDispatch: () => boolean = () => true,
   getSandboxPromptBlockReason: () => string | null = () => null,
@@ -172,6 +193,7 @@ function buildQueue(
   // the queue is constructed.
   let executionTimeoutMs = EXECUTION_TIMEOUT_MS;
   let awaitingStop: { id: string; deadline: number } | null = null;
+  const readBatchMode = vi.fn(async (_canonicalUserId: string) => true);
   const log = {
     debug: vi.fn(),
     info: vi.fn(),
@@ -184,7 +206,9 @@ function buildQueue(
     createMessageWithAttachments: vi.fn(),
     createEvent: vi.fn(),
     getPendingOrProcessingCount: vi.fn(() => 1),
-    getMessageByClientRequestId: vi.fn(() => null as MessageRow | null),
+    findPromptRequest: vi.fn((_clientRequestId: string): PromptRequestMatch | null => null),
+    getBatchMembers: vi.fn((_leadId: string): MessageBatchMemberRow[] => []),
+    listPendingMessages: vi.fn((): MessageRow[] => []),
     admitAutofixMessage: vi.fn<MessageRepository["admitAutofixMessage"]>((data) => {
       if (typeof data.message.authorId === "function") data.message.authorId();
       return { kind: "enqueued", messageId: "msg-autofix" };
@@ -210,6 +234,7 @@ function buildQueue(
     updateMessageToProcessing: vi.fn(),
     updateMessageToPending: vi.fn(),
     getParticipantById: vi.fn((_id: string) => createParticipant()),
+    getOwnerCanonicalUserId: vi.fn((): string | null => "owner-user"),
     getSession: vi.fn(() => createSession()),
     updateParticipantCoalesce: vi.fn(),
     updateParticipantIdentity: vi.fn(),
@@ -335,11 +360,13 @@ function buildQueue(
     mayDispatch,
     getSandboxPromptBlockReason,
     prepareManagedMcp,
-    reportManagedMcpWarnings
+    reportManagedMcpWarnings,
+    readBatchMode
   );
 
   return {
     queue,
+    readBatchMode,
     executionStop,
     repository,
     attachmentRepository,
@@ -588,7 +615,7 @@ describe("SessionMessageQueue", () => {
     });
     h.checkPromptModel.mockImplementationOnce(async () => {
       // The identical request is inserted while this one awaits, then credentials change.
-      h.repository.getMessageByClientRequestId.mockReturnValue(original);
+      mockPromptRequest(h, original);
       return notConnected;
     });
 
@@ -948,7 +975,8 @@ describe("SessionMessageQueue", () => {
     expect(h.repository.startMessageProcessing).toHaveBeenCalledWith(
       "msg-autofix",
       expect.any(Number),
-      expect.any(Object)
+      [expect.objectContaining({ memberId: "msg-autofix" })],
+      undefined
     );
     expect(h.wsManager.send).toHaveBeenCalledWith(
       expect.any(Object),
@@ -1305,7 +1333,8 @@ describe("SessionMessageQueue", () => {
 
   it("deduplicates a correlated web prompt before attachment lookup or mutation", async () => {
     const h = buildQueue();
-    h.repository.getMessageByClientRequestId.mockReturnValue(
+    mockPromptRequest(
+      h,
       createMessage({
         id: "msg-existing",
         client_request_id: "request-1",
@@ -1397,7 +1426,8 @@ describe("SessionMessageQueue", () => {
 
   it("returns a null position when retrying a completed correlated prompt", async () => {
     const h = buildQueue();
-    h.repository.getMessageByClientRequestId.mockReturnValue(
+    mockPromptRequest(
+      h,
       createMessage({
         id: "msg-complete",
         status: "completed",
@@ -1420,7 +1450,8 @@ describe("SessionMessageQueue", () => {
 
   it("rejects reuse of a web request ID with a different participant or payload", async () => {
     const h = buildQueue();
-    h.repository.getMessageByClientRequestId.mockReturnValue(
+    mockPromptRequest(
+      h,
       createMessage({
         id: "msg-existing",
         author_id: "part-other",
@@ -1629,13 +1660,19 @@ describe("SessionMessageQueue", () => {
     expect(h.repository.startMessageProcessing).toHaveBeenCalledWith(
       "msg-1",
       expect.any(Number),
-      expect.objectContaining({
-        type: "user_message",
-        messageId: "msg-1",
-        content: "hello",
-      })
+      [
+        {
+          memberId: "msg-1",
+          event: expect.objectContaining({
+            type: "user_message",
+            messageId: "msg-1",
+            content: "hello",
+          }),
+        },
+      ],
+      undefined
     );
-    const event = h.repository.startMessageProcessing.mock.calls[0][2];
+    const event = h.repository.startMessageProcessing.mock.calls[0][2][0].event;
     expect(event).not.toHaveProperty("attachments");
     expect(event.timestamp * 1000).toBe(h.repository.startMessageProcessing.mock.calls[0][1]);
     expect(h.broadcast).toHaveBeenCalledWith({ type: "sandbox_event", event });
@@ -1681,7 +1718,7 @@ describe("SessionMessageQueue", () => {
 
       await h.queue.processMessageQueue();
 
-      const event = h.repository.startMessageProcessing.mock.calls[0][2];
+      const event = h.repository.startMessageProcessing.mock.calls[0][2][0].event;
       expect(event).toEqual(
         expect.objectContaining({
           origin,
@@ -1719,7 +1756,7 @@ describe("SessionMessageQueue", () => {
 
       await h.queue.processMessageQueue();
 
-      const event = h.repository.startMessageProcessing.mock.calls[0][2];
+      const event = h.repository.startMessageProcessing.mock.calls[0][2][0].event;
       expect(event).not.toHaveProperty("origin");
       expect(h.log.error).toHaveBeenCalledWith("prompt.invalid_origin_context", {
         message_id: "msg-1",
@@ -1844,7 +1881,13 @@ describe("SessionMessageQueue", () => {
     expect(h.repository.startMessageProcessing).toHaveBeenCalledWith(
       "msg-42",
       expect.any(Number),
-      expect.objectContaining({ type: "user_message", messageId: "msg-42" })
+      [
+        {
+          memberId: "msg-42",
+          event: expect.objectContaining({ type: "user_message", messageId: "msg-42" }),
+        },
+      ],
+      undefined
     );
     expect(h.wsManager.send).toHaveBeenCalledWith(
       sandboxWs,
@@ -1889,9 +1932,20 @@ describe("SessionMessageQueue", () => {
     expect(h.repository.startMessageProcessing).toHaveBeenCalledWith(
       "msg-unsent",
       expect.any(Number),
-      expect.objectContaining({ type: "user_message", messageId: "msg-unsent" })
+      [
+        {
+          memberId: "msg-unsent",
+          event: expect.objectContaining({ type: "user_message", messageId: "msg-unsent" }),
+        },
+      ],
+      undefined
     );
     expect(h.repository.updateMessageToPending).toHaveBeenCalledWith("msg-unsent");
+    // The requeued claim may have absorbed a batch: the queue is broadcast as it now stands.
+    expect(h.repository.listPromptQueue).toHaveBeenCalled();
+    expect(h.broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "prompt_queue_updated" })
+    );
     expect(
       h.broadcast.mock.calls.filter(
         ([message]) => message.type === "sandbox_event" && message.event.type === "user_message"
@@ -2823,7 +2877,8 @@ describe("SessionMessageQueue", () => {
   describe("enqueuePromptFromApi", () => {
     it("returns the prompt it already queued for a client request id it has seen", async () => {
       const h = buildQueue();
-      h.repository.getMessageByClientRequestId.mockReturnValue(
+      mockPromptRequest(
+        h,
         createMessage({
           id: "msg-existing",
           client_request_id: "webhook:abc",
@@ -2851,7 +2906,8 @@ describe("SessionMessageQueue", () => {
         const h = buildQueue();
         h.repository.getSession.mockReturnValue(createSession(session));
         h.repository.getPendingOrProcessingCount.mockReturnValue(queueDepth);
-        h.repository.getMessageByClientRequestId.mockReturnValue(
+        mockPromptRequest(
+          h,
           createMessage({
             id: "msg-existing",
             client_request_id: "webhook:abc",
@@ -2874,7 +2930,7 @@ describe("SessionMessageQueue", () => {
     it("refuses new work under a client request id before participant changes", async () => {
       const h = buildQueue();
       h.repository.getPendingOrProcessingCount.mockReturnValue(MAX_UNFINISHED_PROMPTS);
-      h.repository.getMessageByClientRequestId.mockReturnValue(null);
+      mockPromptRequest(h, null);
       h.participantService.getByUserId.mockReturnValue(null as unknown as ParticipantRow);
 
       await expect(
@@ -2890,7 +2946,8 @@ describe("SessionMessageQueue", () => {
 
     it("rejects a client request id reused for a different prompt", async () => {
       const h = buildQueue();
-      h.repository.getMessageByClientRequestId.mockReturnValue(
+      mockPromptRequest(
+        h,
         createMessage({
           id: "msg-existing",
           client_request_id: "webhook:abc",
@@ -3082,7 +3139,8 @@ describe("SessionMessageQueue", () => {
         h.repository.getSession.mockReturnValue(
           createSession({ harness, model: "openai/gpt-6.1-sol" })
         );
-        h.repository.getMessageByClientRequestId.mockReturnValue(
+        mockPromptRequest(
+          h,
           createMessage({
             id: "msg-existing",
             client_request_id: staleRetry.clientRequestId,
@@ -3107,7 +3165,8 @@ describe("SessionMessageQueue", () => {
     it("refuses a used request id from a new author before creating its participant", async () => {
       const h = buildQueue();
       h.participantService.getByUserId.mockReturnValue(null as unknown as ParticipantRow);
-      h.repository.getMessageByClientRequestId.mockReturnValue(
+      mockPromptRequest(
+        h,
         createMessage({ id: "msg-existing", client_request_id: staleRetry.clientRequestId })
       );
 
@@ -3130,7 +3189,8 @@ describe("SessionMessageQueue", () => {
       const fingerprint = await fingerprintWebPrompt("part-1", staleRetry);
       h.checkPromptModel.mockImplementationOnce(async () => {
         // An identical request is admitted while this one awaits the auth check.
-        h.repository.getMessageByClientRequestId.mockReturnValue(
+        mockPromptRequest(
+          h,
           createMessage({
             id: "msg-concurrent",
             client_request_id: staleRetry.clientRequestId,

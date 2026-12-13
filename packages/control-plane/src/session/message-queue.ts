@@ -30,10 +30,24 @@ import { MAX_UNFINISHED_PROMPTS } from "@open-inspect/shared/types/prompts";
 import type { ClientInfo } from "../types";
 import type { SourceControlProviderName } from "../source-control";
 import type { SandboxLifecycle } from "../sandbox/lifecycle/manager";
-import type { ParticipantRow, PromptGitIdentity, SandboxCommand, SessionRow } from "./types";
+import type {
+  MessageBatchMemberRow,
+  MessageRow,
+  ParticipantRow,
+  PromptGitIdentity,
+  SandboxCommand,
+  SessionRow,
+} from "./types";
 import type { SessionCoreRepository } from "./session-core-repository";
 import type { ParticipantRepository } from "./participant-repository";
-import type { MessageRepository } from "./message-repository";
+import type { ClaimedUserMessage, MessageRepository } from "./message-repository";
+import {
+  batchKindOf,
+  buildBatchPrompt,
+  planBatch,
+  type BatchPrompt,
+  type PlannedBatch,
+} from "./prompt-batch";
 import { applySandboxRecovery } from "./sandbox-recovery";
 import {
   AttachmentClaimConflictError,
@@ -157,6 +171,27 @@ function resolveParticipantGitIdentity(
     : { mode: "agent-only" };
 }
 
+function toBatchMember(
+  leadId: string,
+  message: MessageRow,
+  position: number
+): MessageBatchMemberRow {
+  return {
+    member_id: message.id,
+    lead_id: leadId,
+    position,
+    author_id: message.author_id,
+    content: message.content,
+    attachments: message.attachments,
+    origin_context: message.origin_context,
+    client_request_id: message.client_request_id,
+    request_fingerprint: message.request_fingerprint,
+    autofix_feedback_key: message.autofix_feedback_key,
+    autofix_pr_key: message.autofix_pr_key,
+    created_at: message.created_at,
+  };
+}
+
 export class SessionMessageQueue {
   constructor(
     private readonly backgroundTasks: BackgroundTasks,
@@ -183,7 +218,9 @@ export class SessionMessageQueue {
     private readonly getSandboxPromptBlockReason: () => string | null,
     private readonly prepareManagedMcp?: (messageId: string) => Promise<ManagedMcpExecution | null>,
     /** Records warnings the sandbox cannot give itself, once the prompt is running. */
-    private readonly reportManagedMcpWarnings?: (messageId: string) => void
+    private readonly reportManagedMcpWarnings?: (messageId: string) => void,
+    /** A user's batch mode preference; without it every prompt runs on its own. */
+    private readonly readBatchMode?: (canonicalUserId: string) => Promise<boolean>
   ) {}
 
   async enqueueAutofix(
@@ -445,6 +482,9 @@ export class SessionMessageQueue {
     if (!message) {
       return;
     }
+    // Read before the claim's synchronous section, where the batch itself is chosen; the checks
+    // after the model-policy await below also cover this one.
+    const batchMode = await this.isBatchModeOn(message);
     const now = Date.now();
     const session = this.repository.getSession();
     const harness = getValidHarnessOrDefault(session?.harness);
@@ -548,17 +588,23 @@ export class SessionMessageQueue {
     if (!author) {
       throw new Error(`Missing prompt author ${message.author_id}`);
     }
-    const userMessageEvent = this.createUserMessageEvent(
-      author,
-      message.content,
-      message.id,
-      now,
-      parseStoredSessionAttachments(message.attachments, () =>
-        this.log.error("prompt.invalid_stored_attachments")
-      ),
-      message.origin_context
-    );
-    const gitIdentity = resolveParticipantGitIdentity(author, this.scmProvider);
+    // A requeued batch keeps the members it was claimed with; it is never regathered.
+    const claimedMembers = this.messageRepository.getBatchMembers(message.id);
+    const plannedBatch =
+      batchMode && claimedMembers.length === 0 ? this.planBatchFor(message) : null;
+    const batchMembers = plannedBatch
+      ? plannedBatch.messages.map((member, position) => toBatchMember(message.id, member, position))
+      : claimedMembers;
+    const batchPrompt: BatchPrompt | null =
+      plannedBatch ?? this.rebuildBatchPrompt(message, claimedMembers);
+    const userMessages = this.createClaimedUserMessages(message, author, batchMembers, now);
+    const memberAuthorIds = new Set(batchMembers.map((member) => member.author_id));
+    // A batch from several reviewers commits as the agent: nobody is credited with changes another
+    // reviewer asked for. One author's batch commits as that author, as a single prompt does.
+    const gitIdentity: PromptGitIdentity =
+      memberAuthorIds.size > 1
+        ? { mode: "agent-only" }
+        : resolveParticipantGitIdentity(author, this.scmProvider);
     const requestedEffort =
       message.reasoning_effort ??
       inheritedReasoningEffort ??
@@ -571,23 +617,24 @@ export class SessionMessageQueue {
     const command: SandboxCommand = {
       type: "prompt",
       messageId: message.id,
-      content: message.content,
+      content: batchPrompt?.content ?? message.content,
       model: resolvedModel,
       reasoningEffort: resolvedEffort,
       author: {
         userId: author?.user_id ?? "unknown",
         gitIdentity,
       },
-      attachments: parseStoredSessionAttachments(message.attachments, () =>
-        this.log.error("prompt.invalid_stored_attachments")
-      ),
+      attachments: batchPrompt
+        ? (batchPrompt.attachments ?? undefined)
+        : this.parseAttachments(message.attachments),
     };
 
     if (!this.mayDispatch()) return;
     const claimed = this.messageRepository.startMessageProcessing(
       message.id,
       now,
-      userMessageEvent
+      userMessages,
+      plannedBatch ? batchMembers : undefined
     );
     if (!claimed) {
       this.log.debug("processMessageQueue: prompt claim lost", { message_id: message.id });
@@ -642,10 +689,14 @@ export class SessionMessageQueue {
 
     if (!sent) {
       this.messageRepository.updateMessageToPending(message.id);
+      // A claimed batch already absorbed its members: show the queue as it now stands.
+      this.broadcastPromptQueue();
       await this.sandboxLifecycle.terminateUnresponsiveSandbox("prompt_dispatch_send_failed");
       await this.executionStop.resumeAfterSandboxTermination();
     } else {
-      this.messenger.broadcast({ type: "sandbox_event", event: userMessageEvent });
+      for (const { event } of userMessages) {
+        this.messenger.broadcast({ type: "sandbox_event", event });
+      }
       this.messenger.broadcast({ type: "processing_status", isProcessing: true });
       try {
         this.reportManagedMcpWarnings?.(message.id);
@@ -692,7 +743,121 @@ export class SessionMessageQueue {
       has_sandbox_ws: true,
       sandbox_ready_state: sandboxWs.readyState,
       queue_wait_ms: now - message.created_at,
-      has_attachments: !!message.attachments,
+      has_attachments: !!(command.attachments && command.attachments.length > 0),
+      batch_kind: batchMembers.length > 0 ? batchKindOf(message) : null,
+      batch_size: Math.max(1, batchMembers.length),
+    });
+  }
+
+  /**
+   * Whether the next dispatch may gather a batch behind `lead`. A web batch follows its author's
+   * preference, a pull request feedback batch the session owner's: reviewers have no account here.
+   * No stored preference means on; a failed read runs this dispatch one prompt at a time.
+   */
+  private async isBatchModeOn(lead: MessageRow): Promise<boolean> {
+    if (!this.readBatchMode) return false;
+    const kind = batchKindOf(lead);
+    if (!kind) return false;
+    if (this.messageRepository.getBatchMembers(lead.id).length > 0) return false;
+    // Skip the preference read when nothing could join the lead anyway.
+    if (!this.planBatchFor(lead)) return false;
+    const userId =
+      kind === "web"
+        ? (lead.author_canonical_user_id ?? null)
+        : this.participantRepository.getOwnerCanonicalUserId();
+    if (!userId) return true;
+    try {
+      return await this.readBatchMode(userId);
+    } catch (error) {
+      this.log.warn("prompt.batch_mode_unavailable", {
+        event: "prompt.batch_mode_unavailable",
+        message_id: lead.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+
+  private planBatchFor(lead: MessageRow): PlannedBatch | null {
+    return planBatch(lead, this.messageRepository.listPendingMessages(), (attachments) =>
+      this.parseAttachments(attachments)
+    );
+  }
+
+  /** The prompt a requeued batch delivers again, rebuilt from the members it was claimed with. */
+  private rebuildBatchPrompt(
+    lead: MessageRow,
+    members: readonly MessageBatchMemberRow[]
+  ): BatchPrompt | null {
+    if (members.length === 0) return null;
+    const kind = batchKindOf(lead);
+    const prompt = kind
+      ? buildBatchPrompt(kind, members, (attachments) => this.parseAttachments(attachments))
+      : null;
+    if (!prompt) {
+      // Its members were readable when it was claimed; deliver the lead's own prompt rather than
+      // nothing, and say so.
+      this.log.error("prompt.batch_rebuild_failed", {
+        event: "prompt.batch_rebuild_failed",
+        message_id: lead.id,
+        batch_size: members.length,
+      });
+    }
+    return prompt;
+  }
+
+  private parseAttachments(attachments: string | null) {
+    return parseStoredSessionAttachments(attachments, () =>
+      this.log.error("prompt.invalid_stored_attachments")
+    );
+  }
+
+  /**
+   * One timeline user message per original message, all under the lead's id. Members are stamped
+   * a millisecond apart so each keeps its own identity and order in the timeline.
+   */
+  private createClaimedUserMessages(
+    lead: MessageRow,
+    leadAuthor: ParticipantRow,
+    members: readonly MessageBatchMemberRow[],
+    now: number
+  ): ClaimedUserMessage[] {
+    const parseAttachments = (attachments: string | null) =>
+      parseStoredSessionAttachments(attachments, () =>
+        this.log.error("prompt.invalid_stored_attachments")
+      );
+    if (members.length === 0) {
+      return [
+        {
+          memberId: lead.id,
+          event: this.createUserMessageEvent(
+            leadAuthor,
+            lead.content,
+            lead.id,
+            now,
+            parseAttachments(lead.attachments),
+            lead.origin_context
+          ),
+        },
+      ];
+    }
+    return members.map((member, index) => {
+      const memberAuthor =
+        member.author_id === leadAuthor.id
+          ? leadAuthor
+          : this.participantRepository.getParticipantById(member.author_id);
+      if (!memberAuthor) throw new Error(`Missing prompt author ${member.author_id}`);
+      return {
+        memberId: member.member_id,
+        event: this.createUserMessageEvent(
+          memberAuthor,
+          member.content,
+          lead.id,
+          now + index,
+          parseAttachments(member.attachments),
+          member.origin_context
+        ),
+      };
     });
   }
 
@@ -829,7 +994,7 @@ export class SessionMessageQueue {
     // idempotency lookup, whatever the budget or capacity is now. New work is refused
     // here, before any participant changes.
     const requested = data.clientRequestId
-      ? this.messageRepository.getMessageByClientRequestId(data.clientRequestId)
+      ? this.messageRepository.findPromptRequest(data.clientRequestId)
       : null;
     if (!requested) {
       this.assertBudgetAvailable();
@@ -882,11 +1047,11 @@ export class SessionMessageQueue {
   ): EnqueuedPrompt | null {
     if (!data.clientRequestId) return null;
     const queueDepthBefore = this.messageRepository.getPendingOrProcessingCount();
-    const existing = this.messageRepository.getMessageByClientRequestId(data.clientRequestId);
+    const existing = this.messageRepository.findPromptRequest(data.clientRequestId);
     if (existing) {
       if (
-        existing.author_id !== data.participant.id ||
-        existing.request_fingerprint !== requestFingerprint
+        existing.authorId !== data.participant.id ||
+        existing.requestFingerprint !== requestFingerprint
       ) {
         throw this.promptRequestConflict(data.source, queueDepthBefore);
       }
@@ -898,8 +1063,8 @@ export class SessionMessageQueue {
         queue_depth_after: queueDepthBefore,
       });
       return {
-        messageId: existing.id,
-        position: this.messageRepository.getUnfinishedMessagePosition(existing.id),
+        messageId: existing.messageId,
+        position: this.messageRepository.getUnfinishedMessagePosition(existing.messageId),
         deduplicated: true,
       };
     }

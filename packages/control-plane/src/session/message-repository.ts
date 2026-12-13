@@ -418,7 +418,7 @@ export class MessageRepository {
       const message = parsedMessage.data;
       if (
         message.status !== "pending" ||
-        message.source !== "web" ||
+        (message.source !== "web" && message.source !== "api") ||
         message.callback_context !== null
       ) {
         return false;

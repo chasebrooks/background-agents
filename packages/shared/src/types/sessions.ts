@@ -60,6 +60,8 @@ export const messageSourceSchema = z.enum([
   "github",
   "automation",
   "agent",
+  /** Sent with a personal access token, including the hosted MCP server's tools. */
+  "api",
 ]);
 export type MessageSource = z.infer<typeof messageSourceSchema>;
 

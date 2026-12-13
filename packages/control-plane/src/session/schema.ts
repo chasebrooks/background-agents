@@ -159,7 +159,7 @@ CREATE TABLE IF NOT EXISTS messages (
   author_id TEXT NOT NULL,
   author_canonical_user_id TEXT,                    -- Author's account when queued; NULL for Autofix turns and authors without one
   content TEXT NOT NULL,
-  source TEXT NOT NULL,                             -- 'web', 'slack', 'extension', 'github'
+  source TEXT NOT NULL,                             -- MessageSource: 'web', 'slack', 'github', 'api', ...
   model TEXT,                                       -- LLM model for this specific message (per-message override)
   reasoning_effort TEXT,                            -- Per-message reasoning effort override
   attachments TEXT,                                 -- JSON array

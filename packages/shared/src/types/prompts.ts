@@ -16,13 +16,6 @@ export function isBlankPrompt(prompt: {
 
 export const promptContentSchema = z.string().max(MAX_WEB_PROMPT_CHARS);
 
-/**
- * A user's prompt-queue preferences. With batch mode on, the queued prompts that can share a turn
- * are delivered together when the agent finishes one. No stored preference means on.
- */
-export const promptQueuePreferencesSchema = z.object({ batchMode: z.boolean() }).strict();
-export type PromptQueuePreferences = z.infer<typeof promptQueuePreferencesSchema>;
-
 export function promptValidationError(
   error: z.ZodError,
   raw: unknown

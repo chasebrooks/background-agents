@@ -33,7 +33,6 @@ import { keyboardShortcutRoutes } from "./keyboard-shortcuts";
 import { mcpServerRoutes } from "./mcp-servers";
 import { personalAccessTokenAdminRoutes } from "./personal-access-token-admin";
 import { personalAccessTokenRoutes } from "./personal-access-tokens";
-import { promptQueuePreferenceRoutes } from "./prompt-queue-preferences";
 import { memoryRoutes } from "./memories";
 import { modelPreferencesRoutes } from "./model-preferences";
 import { modelProviderAccountRoutes } from "./model-provider-accounts";
@@ -137,9 +136,6 @@ export const catalog: readonly RouteModule[] = [
 
   // Personal keyboard shortcuts
   keyboardShortcutRoutes,
-
-  // Personal prompt-queue preferences (batch mode)
-  promptQueuePreferenceRoutes,
 
   // Personal and shared memories, preferences, and new-session previews
   memoryRoutes,

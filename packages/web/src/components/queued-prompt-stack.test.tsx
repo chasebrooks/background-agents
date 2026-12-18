@@ -123,37 +123,4 @@ describe("QueuedPromptStack", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove queued prompt: Reply in Linear" }));
     expect(onRemove).toHaveBeenCalledWith("linear-prompt");
   });
-
-  it("shows the batch mode switch in its header and reports changes", () => {
-    const onChange = vi.fn();
-    render(
-      <QueuedPromptStack
-        promptQueue={[{ messageId: "queued-1", content: "Review this", status: "pending" }]}
-        cancellingPromptIds={new Set()}
-        onRemove={vi.fn()}
-        capabilities={FULL_CAPABILITIES}
-        batchMode={{ enabled: true, disabled: false, onChange }}
-      />
-    );
-
-    expect(screen.getByText("Queued (1)")).toBeInTheDocument();
-    const toggle = screen.getByRole("switch", { name: "Batch mode" });
-    expect(toggle).toBeChecked();
-    expect(toggle).toHaveAccessibleDescription(/Applies to all your sessions/);
-    fireEvent.click(toggle);
-    expect(onChange).toHaveBeenCalledWith(false);
-  });
-
-  it("leaves the switch out until the preference loads", () => {
-    render(
-      <QueuedPromptStack
-        promptQueue={[{ messageId: "queued-1", content: "Review this", status: "pending" }]}
-        cancellingPromptIds={new Set()}
-        onRemove={vi.fn()}
-        capabilities={FULL_CAPABILITIES}
-      />
-    );
-
-    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
-  });
 });

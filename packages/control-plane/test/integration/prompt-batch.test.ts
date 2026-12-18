@@ -5,7 +5,6 @@ import {
 import { TEST_MODELS } from "@open-inspect/shared/models";
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PromptQueuePreferenceStore } from "../../src/db/prompt-queue-preferences";
 import { EventRepository } from "../../src/session/event-repository";
 import { MessageRepository } from "../../src/session/message-repository";
 import { SessionAttachmentRepository } from "../../src/session/session-attachment-repository";
@@ -16,9 +15,7 @@ import {
   initNamedSession,
   openSandboxWs,
   queryDO,
-  seedActiveUser,
   seedSandboxAuth,
-  sqlDatabase,
 } from "./helpers";
 import { runInSessionDO } from "./session-do-access";
 
@@ -132,20 +129,22 @@ function feedback(
 const ALICE = { id: "7", login: "alice" };
 const BOB = { id: "8", login: "bob" };
 
-describe("batch mode", () => {
-  it("delivers one author's queued web prompts in one turn, past other kinds", async () => {
+describe("auto-merge", () => {
+  it("delivers the unbroken run of one author's matching prompts in one turn", async () => {
     const s = await busySession();
     const b = await s.prompt("Second");
     const c = await s.prompt("Third");
     const slack = await s.prompt("From Slack", { source: "slack" });
+    const d = await s.prompt("Fourth");
     const otherModel = await s.prompt("Other model", { model: TEST_MODELS.reasoning });
-    const e = await s.prompt("Fifth");
 
     const batch = await s.completeAndTakeNext(s.firstId);
     expect(batch?.messageId).toBe(b.messageId);
-    expect(batch?.content).toContain("You have 3 messages from the same user");
-    expect(batch?.content).toMatch(/Second[\s\S]*Third[\s\S]*Fifth/);
+    expect(batch?.content).toContain("You have 2 messages from the same user");
+    expect(batch?.content).toMatch(/Second[\s\S]*Third/);
+    // The Slack message ends the run: nothing behind it jumps ahead.
     expect(batch?.content).not.toContain("From Slack");
+    expect(batch?.content).not.toContain("Fourth");
 
     // The absorbed rows are gone; one processing message carries the batch.
     const rows = await queryDO<{ id: string; status: string }>(
@@ -156,6 +155,7 @@ describe("batch mode", () => {
       { id: s.firstId, status: "completed" },
       { id: b.messageId, status: "processing" },
       { id: slack.messageId, status: "pending" },
+      { id: d.messageId, status: "pending" },
       { id: otherModel.messageId, status: "pending" },
     ]);
     // One timeline user message per original message, each under the lead's id.
@@ -168,13 +168,8 @@ describe("batch mode", () => {
     expect(events.map((event) => event.id)).toEqual([
       `user_message:${b.messageId}`,
       `user_message:${c.messageId}`,
-      `user_message:${e.messageId}`,
     ]);
-    expect(events.map((event) => JSON.parse(event.data).content)).toEqual([
-      "Second",
-      "Third",
-      "Fifth",
-    ]);
+    expect(events.map((event) => JSON.parse(event.data).content)).toEqual(["Second", "Third"]);
 
     // The lead keeps what its author wrote; the messages API lists what its turn also delivered,
     // and every prompt still counts.
@@ -191,13 +186,15 @@ describe("batch mode", () => {
     expect(lead?.content).toBe("Second");
     expect(lead?.batchedMessages?.map(({ id, content }) => [id, content])).toEqual([
       [c.messageId, "Third"],
-      [e.messageId, "Fifth"],
     ]);
 
-    // Other kinds still run one at a time, in queue order.
+    // Then each message runs in queue order: Slack alone, and a different model ends the run.
     const next = await s.completeAndTakeNext(b.messageId);
-    expect(next?.messageId).toBe(slack.messageId);
-    expect(next?.content).toBe("From Slack");
+    expect(next).toMatchObject({ messageId: slack.messageId, content: "From Slack" });
+    const fourth = await s.completeAndTakeNext(slack.messageId);
+    expect(fourth).toMatchObject({ messageId: d.messageId, content: "Fourth" });
+    const last = await s.completeAndTakeNext(d.messageId);
+    expect(last).toMatchObject({ messageId: otherModel.messageId, content: "Other model" });
     await closeWebSocket(s.sandboxWs);
   });
 
@@ -228,31 +225,35 @@ describe("batch mode", () => {
     await closeWebSocket(s.sandboxWs);
   });
 
-  it("delivers pull request feedback across reviewers in one turn, committing as the agent", async () => {
+  it("delivers one reviewer's feedback on a pull request in one turn, in queue order", async () => {
     const s = await busySession();
     const one = await s.autofix(feedback(1, ALICE));
+    await s.autofix(feedback(2, ALICE));
+    const bob = await s.autofix(feedback(3, BOB));
     const web = await s.prompt("A web prompt in between");
-    await s.autofix(feedback(2, BOB));
-    const otherPr = await s.autofix(feedback(3, ALICE, 2));
-    await s.autofix(feedback(4, ALICE));
-    expect(one.kind).toBe("enqueued");
+    const later = await s.autofix(feedback(4, ALICE));
+    const messageId = (result: typeof one) =>
+      result.kind === "enqueued" ? result.messageId : undefined;
 
     const batch = await s.completeAndTakeNext(s.firstId);
-    expect(batch?.messageId).toBe(one.kind === "enqueued" ? one.messageId : undefined);
-    expect(batch?.content).toContain("Address the following 3 pieces of pull request feedback");
-    expect(batch?.content).toMatch(/Please fix 1[\s\S]*Please fix 2[\s\S]*Please fix 4/);
+    expect(batch?.messageId).toBe(messageId(one));
+    expect(batch?.content).toContain("Address the following 2 pieces of pull request feedback");
+    expect(batch?.content).toMatch(/Please fix 1[\s\S]*Please fix 2/);
     expect(batch?.content).not.toContain("Please fix 3");
-    expect(batch?.author?.gitIdentity).toEqual({ mode: "agent-only" });
+    // One reviewer's batch commits as that reviewer, as a single piece of feedback does.
+    expect(batch?.author?.gitIdentity?.mode).toBe("attributed-user");
 
     // A redelivered webhook for absorbed feedback resolves to the lead, not a second turn.
-    const duplicate = await s.autofix(feedback(2, BOB));
+    const duplicate = await s.autofix(feedback(2, ALICE));
     expect(duplicate).toEqual({ kind: "duplicate", messageId: batch?.messageId });
 
-    // Web prompts and other pull requests wait for their own turns, oldest first.
+    // Another reviewer, a web prompt and the feedback behind them each get their own turn.
     const next = await s.completeAndTakeNext(batch!.messageId!);
-    expect(next?.messageId).toBe(web.messageId);
+    expect(next?.messageId).toBe(messageId(bob));
+    const then = await s.completeAndTakeNext(next!.messageId!);
+    expect(then?.messageId).toBe(web.messageId);
     const after = await s.completeAndTakeNext(web.messageId);
-    expect(after?.messageId).toBe(otherPr.kind === "enqueued" ? otherPr.messageId : undefined);
+    expect(after?.messageId).toBe(messageId(later));
     await closeWebSocket(s.sandboxWs);
   });
 
@@ -261,26 +262,12 @@ describe("batch mode", () => {
     await s.autofix(feedback(1, ALICE, 1, 3));
     await s.autofix(feedback(2, ALICE, 1, 3));
     await s.autofix(feedback(3, ALICE, 1, 3));
-    const batch = await s.completeAndTakeNext(s.firstId);
-    // One reviewer's batch commits as that reviewer, as a single piece of feedback does.
-    expect(batch?.author?.gitIdentity?.mode).toBe("attributed-user");
+    await s.completeAndTakeNext(s.firstId);
 
     expect(await s.autofix(feedback(4, ALICE, 1, 3))).toEqual({
       kind: "rejected",
       reason: "attempt_limit",
     });
-    await closeWebSocket(s.sandboxWs);
-  });
-
-  it("runs prompts one at a time when the author turned batch mode off", async () => {
-    await seedActiveUser(OWNER);
-    await new PromptQueuePreferenceStore(sqlDatabase(env.DB)).set(OWNER, { batchMode: false });
-    const s = await busySession();
-    const b = await s.prompt("Second");
-    await s.prompt("Third");
-
-    const next = await s.completeAndTakeNext(s.firstId);
-    expect(next).toMatchObject({ messageId: b.messageId, content: "Second" });
     await closeWebSocket(s.sandboxWs);
   });
 

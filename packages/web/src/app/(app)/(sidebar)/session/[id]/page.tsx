@@ -13,7 +13,6 @@ import { SessionDetailsOverlay } from "@/components/session-details-overlay";
 import { SessionPromptComposer } from "@/components/session-prompt-composer";
 import { ActionBar } from "@/components/action-bar";
 import { QueuedPromptStack } from "@/components/queued-prompt-stack";
-import { useBatchModeControl } from "@/hooks/use-prompt-queue-preferences";
 import { SessionRightSidebar } from "@/components/session-right-sidebar";
 import { SessionScopeProvider } from "@/components/session-scope-provider";
 import { Group as PanelGroup, Panel, Separator as PanelResizeHandle } from "react-resizable-panels";
@@ -216,8 +215,6 @@ function SessionContent({
     [cancelPrompt, capabilities.lifecycle, promptQueue, restorePrompt, setSubmitError]
   );
 
-  const batchMode = useBatchModeControl();
-
   const [selectedMediaArtifactId, setSelectedMediaArtifactId] = useState<string | null>(null);
   const { state: diffState, isLoading: diffLoading } = useSessionDiffs(sessionId);
 
@@ -372,7 +369,6 @@ function SessionContent({
         cancellingPromptIds={cancellingPromptIds}
         onRemove={handleRemoveQueuedPrompt}
         capabilities={capabilities}
-        batchMode={batchMode}
       />
       {!capabilities.collaborate && capabilities.read && (
         <div className="hidden border-t border-border-muted p-4 md:block">

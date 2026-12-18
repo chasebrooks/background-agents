@@ -193,7 +193,6 @@ function buildQueue(
   // the queue is constructed.
   let executionTimeoutMs = EXECUTION_TIMEOUT_MS;
   let awaitingStop: { id: string; deadline: number } | null = null;
-  const readBatchMode = vi.fn(async (_canonicalUserId: string) => true);
   const log = {
     debug: vi.fn(),
     info: vi.fn(),
@@ -234,7 +233,6 @@ function buildQueue(
     updateMessageToProcessing: vi.fn(),
     updateMessageToPending: vi.fn(),
     getParticipantById: vi.fn((_id: string) => createParticipant()),
-    getOwnerCanonicalUserId: vi.fn((): string | null => "owner-user"),
     getSession: vi.fn(() => createSession()),
     updateParticipantCoalesce: vi.fn(),
     updateParticipantIdentity: vi.fn(),
@@ -360,13 +358,11 @@ function buildQueue(
     mayDispatch,
     getSandboxPromptBlockReason,
     prepareManagedMcp,
-    reportManagedMcpWarnings,
-    readBatchMode
+    reportManagedMcpWarnings
   );
 
   return {
     queue,
-    readBatchMode,
     executionStop,
     repository,
     attachmentRepository,
@@ -1176,7 +1172,6 @@ describe("SessionMessageQueue", () => {
 
     await h.queue.processMessageQueue();
 
-    expect(h.readBatchMode).toHaveBeenCalledExactlyOnceWith("user-1");
     expect(h.repository.startMessageProcessing).toHaveBeenCalledExactlyOnceWith(
       "msg-1",
       expect.any(Number),
@@ -1185,6 +1180,26 @@ describe("SessionMessageQueue", () => {
         expect.objectContaining({ member_id: "msg-1" }),
         expect.objectContaining({ member_id: "msg-2" }),
       ]
+    );
+  });
+
+  it.each([
+    ["names the session's model", TEST_MODELS.default, true],
+    ["names another model", TEST_MODELS.reasoning, false],
+  ] as const)("merges a prompt that %s only when it matches", async (_case, model, merges) => {
+    const h = buildQueue();
+    // The lead names no model, so it runs on the session's.
+    const lead = createMessage({ id: "msg-1", model: null });
+    const next = createMessage({ id: "msg-2", model, created_at: 1001 });
+    h.wsManager.getSandboxSocket.mockReturnValue({ readyState: 1 } as WebSocket);
+    h.repository.getNextPendingMessage.mockReturnValue(lead);
+    h.repository.listPendingMessages.mockReturnValue([lead, next]);
+
+    await h.queue.processMessageQueue();
+
+    const members = h.repository.startMessageProcessing.mock.calls[0]?.[3];
+    expect(members?.map((member) => member.member_id)).toEqual(
+      merges ? ["msg-1", "msg-2"] : undefined
     );
   });
 

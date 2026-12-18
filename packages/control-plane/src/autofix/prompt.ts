@@ -21,7 +21,7 @@ export function buildAutofixPrompt(feedback: readonly GitHubAutofixFeedback[]): 
   const task =
     feedback.length === 1
       ? "Address the following pull request feedback in the current branch."
-      : `Address the following ${feedback.length} pieces of pull request feedback in the current branch. They may come from different reviewers: read all of them before you change anything, then address each one.`;
+      : `Address the following ${feedback.length} pieces of pull request feedback in the current branch. Read all of them before you change anything, then address each one.`;
   return [
     task,
     ...REPLY_INSTRUCTIONS,

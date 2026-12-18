@@ -5,6 +5,7 @@ import {
   getHarnessCapabilities,
   getHarnessReasoningConfig,
   getValidHarnessOrDefault,
+  type HarnessId,
 } from "@open-inspect/shared/harnesses";
 import { inheritReasoningEffort } from "../harness-admission";
 import { generateId, hashToken } from "../auth/crypto";
@@ -171,6 +172,26 @@ function resolveParticipantGitIdentity(
     : { mode: "agent-only" };
 }
 
+/**
+ * The model and reasoning effort `message` asks for once it inherits the session's, before effort
+ * validation. Dispatch runs the lead with these, and a batch takes only messages that ask for the
+ * same: equal requests on the same model validate to the same effort.
+ */
+function requestedTurnSettings(
+  harness: HarnessId,
+  session: Pick<SessionRow, "model" | "reasoning_effort"> | null,
+  message: Pick<MessageRow, "model" | "reasoning_effort">
+) {
+  const model = resolveHarnessModel(harness, message.model || session?.model);
+  const inheritedEffort = inheritReasoningEffort(harness, model, session?.reasoning_effort);
+  const effort =
+    message.reasoning_effort ??
+    inheritedEffort ??
+    getHarnessReasoningConfig(harness, model)?.default ??
+    getDefaultReasoningEffort(model);
+  return { model, inheritedEffort, effort };
+}
+
 function toBatchMember(
   leadId: string,
   message: MessageRow,
@@ -218,9 +239,7 @@ export class SessionMessageQueue {
     private readonly getSandboxPromptBlockReason: () => string | null,
     private readonly prepareManagedMcp?: (messageId: string) => Promise<ManagedMcpExecution | null>,
     /** Records warnings the sandbox cannot give itself, once the prompt is running. */
-    private readonly reportManagedMcpWarnings?: (messageId: string) => void,
-    /** A user's batch mode preference; without it every prompt runs on its own. */
-    private readonly readBatchMode?: (canonicalUserId: string) => Promise<boolean>
+    private readonly reportManagedMcpWarnings?: (messageId: string) => void
   ) {}
 
   async enqueueAutofix(
@@ -482,18 +501,14 @@ export class SessionMessageQueue {
     if (!message) {
       return;
     }
-    // Read before the claim's synchronous section, where the batch itself is chosen; the checks
-    // after the model-policy await below also cover this one.
-    const batchMode = await this.isBatchModeOn(message);
     const now = Date.now();
     const session = this.repository.getSession();
     const harness = getValidHarnessOrDefault(session?.harness);
-    const resolvedModel = resolveHarnessModel(harness, message.model || session?.model);
-    const inheritedReasoningEffort = inheritReasoningEffort(
-      harness,
-      resolvedModel,
-      session?.reasoning_effort
-    );
+    const {
+      model: resolvedModel,
+      inheritedEffort: inheritedReasoningEffort,
+      effort: requestedEffort,
+    } = requestedTurnSettings(harness, session, message);
     // The same rule as admission, applied at dispatch: the harness is fixed
     // at create, so nothing may reach the sandbox on a model it cannot run.
     const harnessIncompatibility = checkHarnessPromptCompatibility(
@@ -588,28 +603,18 @@ export class SessionMessageQueue {
     if (!author) {
       throw new Error(`Missing prompt author ${message.author_id}`);
     }
+    // Chosen here, after the last await before the claim, so it takes whatever is queued by now.
     // A requeued batch keeps the members it was claimed with; it is never regathered.
     const claimedMembers = this.messageRepository.getBatchMembers(message.id);
-    const plannedBatch =
-      batchMode && claimedMembers.length === 0 ? this.planBatchFor(message) : null;
+    const plannedBatch = claimedMembers.length === 0 ? this.planBatchFor(message) : null;
     const batchMembers = plannedBatch
       ? plannedBatch.messages.map((member, position) => toBatchMember(message.id, member, position))
       : claimedMembers;
     const batchPrompt: BatchPrompt | null =
       plannedBatch ?? this.rebuildBatchPrompt(message, claimedMembers);
     const userMessages = this.createClaimedUserMessages(message, author, batchMembers, now);
-    const memberAuthorIds = new Set(batchMembers.map((member) => member.author_id));
-    // A batch from several reviewers commits as the agent: nobody is credited with changes another
-    // reviewer asked for. One author's batch commits as that author, as a single prompt does.
-    const gitIdentity: PromptGitIdentity =
-      memberAuthorIds.size > 1
-        ? { mode: "agent-only" }
-        : resolveParticipantGitIdentity(author, this.scmProvider);
-    const requestedEffort =
-      message.reasoning_effort ??
-      inheritedReasoningEffort ??
-      getHarnessReasoningConfig(harness, resolvedModel)?.default ??
-      getDefaultReasoningEffort(resolvedModel);
+    // Every member of a batch has the lead's author, so it commits as a single prompt would.
+    const gitIdentity = resolveParticipantGitIdentity(author, this.scmProvider);
     const resolvedEffort =
       validateReasoningEffort(resolvedModel, requestedEffort ?? undefined, this.log, harness) ??
       undefined;
@@ -749,38 +754,17 @@ export class SessionMessageQueue {
     });
   }
 
-  /**
-   * Whether the next dispatch may gather a batch behind `lead`. A web batch follows its author's
-   * preference, a pull request feedback batch the session owner's: reviewers have no account here.
-   * No stored preference means on; a failed read runs this dispatch one prompt at a time.
-   */
-  private async isBatchModeOn(lead: MessageRow): Promise<boolean> {
-    if (!this.readBatchMode) return false;
-    const kind = batchKindOf(lead);
-    if (!kind) return false;
-    if (this.messageRepository.getBatchMembers(lead.id).length > 0) return false;
-    // Read even when nothing could join the lead yet: the batch is chosen at claim time, after the
-    // model-policy await, and takes whatever is pending by then.
-    const userId =
-      kind === "web"
-        ? (lead.author_canonical_user_id ?? null)
-        : this.participantRepository.getOwnerCanonicalUserId();
-    if (!userId) return true;
-    try {
-      return await this.readBatchMode(userId);
-    } catch (error) {
-      this.log.warn("prompt.batch_mode_unavailable", {
-        event: "prompt.batch_mode_unavailable",
-        message_id: lead.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return false;
-    }
-  }
-
   private planBatchFor(lead: MessageRow): PlannedBatch | null {
-    return planBatch(lead, this.messageRepository.listPendingMessages(), (attachments) =>
-      this.parseAttachments(attachments)
+    const session = this.repository.getSession();
+    const harness = getValidHarnessOrDefault(session?.harness);
+    return planBatch(
+      lead,
+      this.messageRepository.listPendingMessages(),
+      (attachments) => this.parseAttachments(attachments),
+      (message) => {
+        const { model, effort } = requestedTurnSettings(harness, session, message);
+        return JSON.stringify([model, effort ?? null]);
+      }
     );
   }
 

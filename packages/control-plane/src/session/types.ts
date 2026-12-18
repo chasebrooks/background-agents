@@ -151,6 +151,7 @@ export const messageBatchMemberRowSchema = z.object({
   lead_id: z.string(),
   position: z.number().int(),
   author_id: z.string(),
+  source: messageSourceSchema,
   content: z.string(),
   attachments: z.string().nullable(),
   origin_context: z.string().nullable(),

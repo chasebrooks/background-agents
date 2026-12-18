@@ -24,7 +24,8 @@ import {
   getDefaultReasoningEffort,
   isValidModel,
 } from "@open-inspect/shared/models";
-import type { SandboxEvent } from "@open-inspect/shared/types/sandbox-events";
+import type { MessageAuthor, SandboxEvent } from "@open-inspect/shared/types/sandbox-events";
+import type { PromptQueueItem } from "@open-inspect/shared/types/server-messages";
 import { isSessionPromptable } from "@open-inspect/shared/types/session-activity";
 import type { MessageSource } from "@open-inspect/shared/types/sessions";
 import { MAX_UNFINISHED_PROMPTS } from "@open-inspect/shared/types/prompts";
@@ -202,6 +203,7 @@ function toBatchMember(
     lead_id: leadId,
     position,
     author_id: message.author_id,
+    source: message.source,
     content: message.content,
     attachments: message.attachments,
     origin_context: message.origin_context,
@@ -612,7 +614,13 @@ export class SessionMessageQueue {
       : claimedMembers;
     const batchPrompt: BatchPrompt | null =
       plannedBatch ?? this.rebuildBatchPrompt(message, claimedMembers);
-    const userMessages = this.createClaimedUserMessages(message, author, batchMembers, now);
+    const userMessages = this.createClaimedUserMessages(
+      message,
+      author,
+      batchMembers,
+      now,
+      resolvedModel === resolveHarnessModel(harness, session?.model) ? undefined : resolvedModel
+    );
     // Every member of a batch has the lead's author, so it commits as a single prompt would.
     const gitIdentity = resolveParticipantGitIdentity(author, this.scmProvider);
     const resolvedEffort =
@@ -804,7 +812,9 @@ export class SessionMessageQueue {
     lead: MessageRow,
     leadAuthor: ParticipantRow,
     members: readonly MessageBatchMemberRow[],
-    now: number
+    now: number,
+    /** The model the turn runs on, when it differs from the session's. */
+    model: string | undefined
   ): ClaimedUserMessage[] {
     const parseAttachments = (attachments: string | null) =>
       parseStoredSessionAttachments(attachments, () =>
@@ -820,7 +830,8 @@ export class SessionMessageQueue {
             lead.id,
             now,
             parseAttachments(lead.attachments),
-            lead.origin_context
+            lead.origin_context,
+            { source: lead.source, model }
           ),
         },
       ];
@@ -839,7 +850,8 @@ export class SessionMessageQueue {
           lead.id,
           now + index,
           parseAttachments(member.attachments),
-          member.origin_context
+          member.origin_context,
+          { source: member.source, model }
         ),
       };
     });
@@ -937,13 +949,23 @@ export class SessionMessageQueue {
     return true;
   }
 
+  private messageAuthor(participant: ParticipantRow): MessageAuthor {
+    return {
+      participantId: participant.id,
+      userId: participant.canonical_user_id ?? participant.user_id,
+      name: resolveParticipantName(participant),
+      avatar: getAvatarUrl(participant.scm_login, this.scmProvider, participant.scm_user_id),
+    };
+  }
+
   private createUserMessageEvent(
     participant: ParticipantRow,
     content: string,
     messageId: string,
     now: number,
     attachments?: ResolvedSessionAttachment[],
-    originContext?: string | null
+    originContext?: string | null,
+    attribution?: { source: MessageSource; model?: string }
   ): UserMessageEventWithOrigin {
     let origin: GitHubAutofixOrigin | undefined;
     if (originContext) {
@@ -958,12 +980,9 @@ export class SessionMessageQueue {
       content,
       messageId,
       timestamp: now / 1000,
-      author: {
-        participantId: participant.id,
-        userId: participant.canonical_user_id ?? participant.user_id,
-        name: resolveParticipantName(participant),
-        avatar: getAvatarUrl(participant.scm_login, this.scmProvider, participant.scm_user_id),
-      },
+      author: this.messageAuthor(participant),
+      ...(attribution?.source ? { source: attribution.source } : {}),
+      ...(attribution?.model ? { model: attribution.model } : {}),
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
       ...(origin ? { origin } : {}),
     };
@@ -1299,10 +1318,37 @@ export class SessionMessageQueue {
     }
   }
 
+  /**
+   * The prompt queue as clients show it: each prompt with its author, where it was sent from,
+   * and its model when that differs from the session's.
+   */
+  listPromptQueue(): PromptQueueItem[] {
+    const session = this.repository.getSession();
+    const harness = getValidHarnessOrDefault(session?.harness);
+    const sessionModel = resolveHarnessModel(harness, session?.model);
+    const authors = new Map<string, MessageAuthor | undefined>();
+    return this.messageRepository.listQueuedPrompts().map(({ message, content, status }) => {
+      if (!authors.has(message.author_id)) {
+        const participant = this.participantRepository.getParticipantById(message.author_id);
+        authors.set(message.author_id, participant ? this.messageAuthor(participant) : undefined);
+      }
+      const author = authors.get(message.author_id);
+      const model = resolveHarnessModel(harness, message.model || session?.model);
+      return {
+        messageId: message.id,
+        content,
+        status,
+        source: message.source,
+        ...(author ? { author } : {}),
+        ...(model !== sessionModel ? { model } : {}),
+      };
+    });
+  }
+
   broadcastPromptQueue(): void {
     this.messenger.broadcast({
       type: "prompt_queue_updated",
-      promptQueue: this.messageRepository.listPromptQueue(),
+      promptQueue: this.listPromptQueue(),
     });
   }
 }

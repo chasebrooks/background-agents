@@ -63,6 +63,35 @@ function toolCall(callId: string, tool: string, filePath: string): SandboxEvent 
 }
 
 describe("user message authors", () => {
+  it("shows where a message came from and a model other than the session's", () => {
+    render(
+      <EventItem
+        event={{ ...event(), source: "slack", model: "anthropic/claude-sonnet-4-6" }}
+        sessionId="session-1"
+        currentParticipantId="participant-1"
+        participantProfiles={{}}
+        onOpenMedia={() => {}}
+      />
+    );
+
+    expect(screen.getByText("Slack · Claude Sonnet 4.6")).toBeInTheDocument();
+  });
+
+  it("adds nothing for a web message on the session's model", () => {
+    render(
+      <EventItem
+        event={{ ...event(), source: "web" }}
+        sessionId="session-1"
+        currentParticipantId="participant-1"
+        participantProfiles={{}}
+        onOpenMedia={() => {}}
+      />
+    );
+
+    expect(screen.queryByText(/·/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Web")).not.toBeInTheDocument();
+  });
+
   it("uses the canonical profile name and avatar when available", () => {
     render(
       <EventItem

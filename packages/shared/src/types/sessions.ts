@@ -2,6 +2,7 @@ import { harnessIdSchema, type HarnessId } from "../harnesses";
 import { z } from "zod";
 import { resolvedSessionAttachmentsSchema } from "./session-attachments";
 import { eventResponseSchema } from "./sandbox-events";
+import { messageSourceSchema } from "./message-source";
 import { sessionListRepositorySchema, type SessionListRepository } from "./repositories";
 import type { PullRequestLifecycleState } from "./artifacts";
 import type { SessionCapabilities } from "./session-access";
@@ -52,18 +53,7 @@ export type SandboxStatus = z.infer<typeof sandboxStatusSchema>;
 export const messageStatusSchema = z.enum(["pending", "processing", "completed", "failed"]);
 export type MessageStatus = z.infer<typeof messageStatusSchema>;
 
-export const messageSourceSchema = z.enum([
-  "web",
-  "slack",
-  "linear",
-  "extension",
-  "github",
-  "automation",
-  "agent",
-  /** Sent with a personal access token, including the hosted MCP server's tools. */
-  "api",
-]);
-export type MessageSource = z.infer<typeof messageSourceSchema>;
+export { messageSourceSchema, type MessageSource } from "./message-source";
 
 export type ParticipantRole = "owner" | "member";
 

@@ -217,7 +217,7 @@ function buildQueue(
     cancelPendingMessage: vi.fn(() => false),
     getUnfinishedMessagePosition: vi.fn((): number | null => 1),
     listUnfinishedMessages: vi.fn((): MessageRow[] => []),
-    listPromptQueue: vi.fn(() => []),
+    listQueuedPrompts: vi.fn((): ReturnType<MessageRepository["listQueuedPrompts"]> => []),
     getProcessingMessage: vi.fn(() => null as { id: string } | null),
     getMessageContent: vi.fn(() => null as string | null),
     getMessageAwaitingStopConfirmation: vi.fn(() => awaitingStop),
@@ -1203,6 +1203,74 @@ describe("SessionMessageQueue", () => {
     );
   });
 
+  it("attributes each user message to its source, and its model when not the session's", async () => {
+    const h = buildQueue();
+    const lead = createMessage({ id: "msg-1", model: TEST_MODELS.reasoning, source: "web" });
+    const next = createMessage({
+      id: "msg-2",
+      model: TEST_MODELS.reasoning,
+      source: "extension",
+      created_at: 1001,
+    });
+    h.wsManager.getSandboxSocket.mockReturnValue({ readyState: 1 } as WebSocket);
+    h.repository.getNextPendingMessage.mockReturnValue(lead);
+    h.repository.listPendingMessages.mockReturnValue([lead, next]);
+
+    await h.queue.processMessageQueue();
+
+    const events = h.repository.startMessageProcessing.mock.calls[0]?.[2].map(({ event }) => event);
+    expect(events).toEqual([
+      expect.objectContaining({ source: "web", model: TEST_MODELS.reasoning }),
+      expect.objectContaining({ source: "extension", model: TEST_MODELS.reasoning }),
+    ]);
+  });
+
+  it("leaves the model off a user message that runs on the session's model", async () => {
+    const h = buildQueue();
+    h.wsManager.getSandboxSocket.mockReturnValue({ readyState: 1 } as WebSocket);
+    h.repository.getNextPendingMessage.mockReturnValue(createMessage({ source: "slack" }));
+
+    await h.queue.processMessageQueue();
+
+    const [event] = h.repository.startMessageProcessing.mock.calls[0]![2].map(({ event }) => event);
+    expect(event).toMatchObject({ source: "slack" });
+    expect(event).not.toHaveProperty("model");
+  });
+
+  it("lists the prompt queue with each prompt's author, source and differing model", () => {
+    const h = buildQueue();
+    h.repository.listQueuedPrompts.mockReturnValue([
+      {
+        message: createMessage({ id: "msg-1", model: null, source: "web" }),
+        content: "first",
+        status: "processing",
+      },
+      {
+        message: createMessage({ id: "msg-2", model: TEST_MODELS.reasoning, source: "slack" }),
+        content: "second",
+        status: "pending",
+      },
+    ]);
+
+    expect(h.queue.listPromptQueue()).toEqual([
+      {
+        messageId: "msg-1",
+        content: "first",
+        status: "processing",
+        source: "web",
+        author: expect.objectContaining({ participantId: "part-1", name: "Octo Cat" }),
+      },
+      {
+        messageId: "msg-2",
+        content: "second",
+        status: "pending",
+        source: "slack",
+        author: expect.objectContaining({ participantId: "part-1" }),
+        model: TEST_MODELS.reasoning,
+      },
+    ]);
+  });
+
   it.each(["cancelled", "archived"] as const)(
     "does not dispatch queued work for a %s session",
     async (status) => {
@@ -1988,7 +2056,7 @@ describe("SessionMessageQueue", () => {
     );
     expect(h.repository.updateMessageToPending).toHaveBeenCalledWith("msg-unsent");
     // The requeued claim may have absorbed a batch: the queue is broadcast as it now stands.
-    expect(h.repository.listPromptQueue).toHaveBeenCalled();
+    expect(h.repository.listQueuedPrompts).toHaveBeenCalled();
     expect(h.broadcast).toHaveBeenCalledWith(
       expect.objectContaining({ type: "prompt_queue_updated" })
     );

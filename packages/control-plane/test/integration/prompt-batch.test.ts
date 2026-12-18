@@ -346,6 +346,7 @@ describe("batch claim storage", () => {
         lead_id: "lead",
         position,
         author_id: authorId,
+        source: "web" as const,
         content: id,
         attachments: null,
         origin_context: null,
@@ -395,9 +396,11 @@ describe("batch claim storage", () => {
         "follower",
       ]);
       // The queue shows what the authors wrote, not the merged prompt.
-      expect(messages.listPromptQueue()).toEqual([
-        { messageId: "lead", content: "lead\n\nfollower", status: "pending" },
-      ]);
+      expect(
+        messages
+          .listQueuedPrompts()
+          .map(({ message, content, status }) => ({ id: message.id, content, status }))
+      ).toEqual([{ id: "lead", content: "lead\n\nfollower", status: "pending" }]);
 
       // Removing a requeued batch removes it whole.
       expect(messages.cancelPendingMessage("lead")).toBe(true);
@@ -436,6 +439,7 @@ describe("batch claim storage", () => {
         lead_id: "lead",
         position,
         author_id: authorId,
+        source: "web" as const,
         content: id,
         attachments: null,
         origin_context: null,

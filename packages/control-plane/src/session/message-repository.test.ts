@@ -221,11 +221,10 @@ describe("MessageRepository", () => {
   });
 
   it("projects unfinished messages into the prompt queue", () => {
-    vi.spyOn(repository, "listUnfinishedMessages").mockReturnValue([
-      { id: "msg-1", content: "Continue", status: "pending" } as never,
-    ]);
-    expect(repository.listPromptQueue()).toEqual([
-      { messageId: "msg-1", content: "Continue", status: "pending" },
+    const message = { id: "msg-1", content: "Continue", status: "pending" } as never;
+    vi.spyOn(repository, "listUnfinishedMessages").mockReturnValue([message]);
+    expect(repository.listQueuedPrompts()).toEqual([
+      { message, content: "Continue", status: "pending" },
     ]);
   });
 
@@ -233,7 +232,7 @@ describe("MessageRepository", () => {
     vi.spyOn(repository, "listUnfinishedMessages").mockReturnValue([
       { id: "msg-1", content: "Continue", status: "queued" } as never,
     ]);
-    expect(repository.listPromptQueue()).toEqual([]);
+    expect(repository.listQueuedPrompts()).toEqual([]);
   });
 
   it("creates a message with all fields", () => {

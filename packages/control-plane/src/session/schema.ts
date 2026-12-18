@@ -67,6 +67,7 @@ const MESSAGE_BATCH_MEMBERS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS message_batc
   lead_id TEXT NOT NULL,
   position INTEGER NOT NULL,
   author_id TEXT NOT NULL,
+  source TEXT NOT NULL,
   content TEXT NOT NULL,
   attachments TEXT,
   origin_context TEXT,

@@ -1,5 +1,13 @@
 import type { SandboxEvent } from "@open-inspect/shared/types/sandbox-events";
 import type { PromptQueueItem } from "@open-inspect/shared/types/server-messages";
+
+/** An unfinished message as the prompt queue shows it. */
+export interface QueuedPrompt {
+  message: MessageRow;
+  /** What its author wrote; a requeued batch shows every member's. */
+  content: string;
+  status: PromptQueueItem["status"];
+}
 import {
   messageStatusSchema,
   type MessageSource,
@@ -481,7 +489,8 @@ export class MessageRepository {
     return parseMessageRows(result.toArray());
   }
 
-  listPromptQueue(): PromptQueueItem[] {
+  /** Pending and processing messages in queue order, for the prompt queue. */
+  listQueuedPrompts(): QueuedPrompt[] {
     return this.listUnfinishedMessages().flatMap((message) => {
       const status = parseMessageStatus(message.status);
       if (status !== "pending" && status !== "processing") return [];
@@ -489,7 +498,7 @@ export class MessageRepository {
       const members = this.getBatchMembers(message.id);
       const content =
         members.length > 0 ? members.map((member) => member.content).join("\n\n") : message.content;
-      return [{ messageId: message.id, content, status }];
+      return [{ message, content, status }];
     });
   }
 
@@ -643,13 +652,14 @@ export class MessageRepository {
       const absorbed = member.member_id !== leadId;
       this.sql.exec(
         `INSERT INTO message_batch_members (
-           member_id, lead_id, position, author_id, content, attachments, origin_context,
+           member_id, lead_id, position, author_id, source, content, attachments, origin_context,
            client_request_id, request_fingerprint, autofix_feedback_key, autofix_pr_key, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         member.member_id,
         leadId,
         member.position,
         member.author_id,
+        member.source,
         member.content,
         member.attachments,
         member.origin_context,

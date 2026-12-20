@@ -48,7 +48,17 @@ describe("opensWithCommand", () => {
     const { pattern, flags } = buildGitHubCommandCondition("/triage").value;
     const startsAutomation = (body: string) => new RegExp(pattern, flags).test(body);
 
-    for (const body of ["/triage", "\n/triage", "  \r\n/triage now", "  /triage", "\t/triage"]) {
+    for (const body of [
+      "/triage",
+      "\n/triage",
+      "  \r\n/triage now",
+      "\r/triage",
+      "\u2028/triage",
+      " \u2029\n/triage",
+      "  /triage",
+      "\t/triage",
+      "\u2028 /triage",
+    ]) {
       expect(opensWithCommand(body, ["/triage"]), JSON.stringify(body)).toBe(
         startsAutomation(body)
       );

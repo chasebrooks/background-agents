@@ -39,13 +39,16 @@ function commandOf(automation: CommandAutomation): string | null {
   }
 }
 
+/** Blank lines, ending at any terminator a multiline regex starts a line after. */
+const LEADING_BLANK_LINES = /^(?:[^\S\n\r\u2028\u2029]*[\n\r\u2028\u2029])+/;
+
 /**
  * Whether a comment opens with one of `commands`: at the start of its first line that is not
  * blank, ending at a word break, as the automation's own condition requires of a line. Such a
  * comment is addressed to the automation and is not feedback.
  */
 export function opensWithCommand(body: string, commands: readonly string[]): boolean {
-  const text = body.replace(/^(?:[^\S\n]*\n)+/, "");
+  const text = body.replace(LEADING_BLANK_LINES, "");
   return commands.some(
     (command) => text.startsWith(command) && !/\S/.test(text.charAt(command.length))
   );

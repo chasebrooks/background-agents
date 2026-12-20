@@ -15,6 +15,7 @@ import type {
 import { SourceControlProviderError } from "../source-control/errors";
 import type { CredentialScope } from "../source-control";
 import { SessionInternalPaths, type SessionInternalPath } from "../session/contracts";
+import { opensWithCommand } from "./automation-command";
 import { autofixPromptFits, buildAutofixPrompt } from "./prompt";
 
 interface FeedbackReceipt {
@@ -200,7 +201,12 @@ export class AutofixService {
     private readonly sessions: SessionClient,
     private readonly botUsername: string,
     private readonly now: () => number,
-    private readonly resolveCredentialScope: (sessionId: string) => Promise<CredentialScope>
+    private readonly resolveCredentialScope: (sessionId: string) => Promise<CredentialScope>,
+    /** The commands of a repository's enabled GitHub command automations. */
+    private readonly automationCommands: (
+      repoOwner: string,
+      repoName: string
+    ) => Promise<readonly string[]>
   ) {}
 
   async process(envelope: GitHubAutofixEnvelope): Promise<AutofixProcessResult> {
@@ -433,6 +439,12 @@ export class AutofixService {
     }
   }
 
+  /** A comment that opens with a command automation's command is that automation's. */
+  private async isAutomationCommand(owner: string, name: string, body: string): Promise<boolean> {
+    if (!body.trimStart().startsWith("/")) return false;
+    return opensWithCommand(body, await this.automationCommands(owner, name));
+  }
+
   private async ineligibilityReason(
     feedback: GitHubPullRequestFeedback,
     settings: ResolvedGitHubAutofixSettings,
@@ -453,6 +465,12 @@ export class AutofixService {
         return "own_review_replies";
       }
     } else if (authorType === "user") {
+      if (
+        feedback.kind === "pr_comment" &&
+        (await this.isAutomationCommand(owner, name, feedback.body))
+      ) {
+        return "automation_command";
+      }
       if (
         feedback.kind === "pr_comment" &&
         feedback.body.toLowerCase().includes(`@${this.botUsername.toLowerCase()}`)

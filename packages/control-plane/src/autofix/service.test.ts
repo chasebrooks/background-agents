@@ -374,7 +374,7 @@ describe("AutofixService", () => {
     const result = await h.service.process(PR_COMMENT_ENVELOPE);
 
     expect(result).toMatchObject({ decision: "skipped", reason: "automation_command" });
-    expect(h.automationCommands).toHaveBeenCalledWith("acme", "widgets");
+    expect(h.automationCommands).toHaveBeenCalledWith("99");
     expect(h.github.hasPullRequestWritePermission).not.toHaveBeenCalled();
     expect(h.sessions.fetch).not.toHaveBeenCalled();
   });

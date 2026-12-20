@@ -3,29 +3,31 @@ import { parseAutomationTriggerFields, type AutomationRow } from "../db/automati
 
 type CommandAutomation = Pick<AutomationRow, "trigger_type" | "trigger_config" | "event_type">;
 
-/** Where a repository's enabled automations for an event are read from: the automation store. */
+/**
+ * Where a repository's enabled automations for an event are read from: the lookup by repository
+ * id that GitHub event admission uses, so a renamed repository keeps its commands.
+ */
 export interface CommandAutomationSource {
-  getAutomationsForEvent(
-    repoOwner: string,
-    repoName: string,
-    triggerType: string,
+  getGitHubAutomationsForEvent(
+    repositoryId: number,
     eventType: string
-  ): Promise<CommandAutomation[]>;
+  ): Promise<Array<{ automation: CommandAutomation }>>;
 }
 
 /** The commands of a repository's enabled GitHub command automations, such as `/custom-review`. */
 export async function listAutomationCommands(
   source: CommandAutomationSource,
-  repoOwner: string,
-  repoName: string
+  repositoryExternalId: string
 ): Promise<string[]> {
-  const automations = await source.getAutomationsForEvent(
-    repoOwner,
-    repoName,
-    "github_event",
+  const repositoryId = Number(repositoryExternalId);
+  if (!Number.isSafeInteger(repositoryId)) return [];
+  const matches = await source.getGitHubAutomationsForEvent(
+    repositoryId,
     GITHUB_COMMAND_EVENT_TYPE
   );
-  return automations.map(commandOf).filter((command) => command !== null);
+  return matches
+    .map(({ automation }) => commandOf(automation))
+    .filter((command) => command !== null);
 }
 
 function commandOf(automation: CommandAutomation): string | null {
@@ -38,11 +40,12 @@ function commandOf(automation: CommandAutomation): string | null {
 }
 
 /**
- * Whether a comment opens with one of `commands`, ending at a word break as the automation's own
- * condition requires. Such a comment is addressed to the automation and is not feedback.
+ * Whether a comment opens with one of `commands`: at the start of its first line that is not
+ * blank, ending at a word break, as the automation's own condition requires of a line. Such a
+ * comment is addressed to the automation and is not feedback.
  */
 export function opensWithCommand(body: string, commands: readonly string[]): boolean {
-  const text = body.trimStart();
+  const text = body.replace(/^(?:[^\S\n]*\n)+/, "");
   return commands.some(
     (command) => text.startsWith(command) && !/\S/.test(text.charAt(command.length))
   );

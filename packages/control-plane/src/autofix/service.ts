@@ -204,8 +204,7 @@ export class AutofixService {
     private readonly resolveCredentialScope: (sessionId: string) => Promise<CredentialScope>,
     /** The commands of a repository's enabled GitHub command automations. */
     private readonly automationCommands: (
-      repoOwner: string,
-      repoName: string
+      repositoryExternalId: string
     ) => Promise<readonly string[]>
   ) {}
 
@@ -343,8 +342,7 @@ export class AutofixService {
     const eligibilityReason = await this.ineligibilityReason(
       feedback,
       resolved.autofix,
-      pullRequest.repoOwner,
-      pullRequest.repoName,
+      { id: envelope.repository.id, owner: pullRequest.repoOwner, name: pullRequest.repoName },
       credentialScope
     );
     if (eligibilityReason) {
@@ -440,16 +438,15 @@ export class AutofixService {
   }
 
   /** A comment that opens with a command automation's command is that automation's. */
-  private async isAutomationCommand(owner: string, name: string, body: string): Promise<boolean> {
+  private async isAutomationCommand(repositoryExternalId: string, body: string): Promise<boolean> {
     if (!body.trimStart().startsWith("/")) return false;
-    return opensWithCommand(body, await this.automationCommands(owner, name));
+    return opensWithCommand(body, await this.automationCommands(repositoryExternalId));
   }
 
   private async ineligibilityReason(
     feedback: GitHubPullRequestFeedback,
     settings: ResolvedGitHubAutofixSettings,
-    owner: string,
-    name: string,
+    repository: { id: string; owner: string; name: string },
     credentialScope: CredentialScope
   ): Promise<string | null> {
     const authorType = feedback.author.type.toLowerCase();
@@ -467,7 +464,7 @@ export class AutofixService {
     } else if (authorType === "user") {
       if (
         feedback.kind === "pr_comment" &&
-        (await this.isAutomationCommand(owner, name, feedback.body))
+        (await this.isAutomationCommand(repository.id, feedback.body))
       ) {
         return "automation_command";
       }
@@ -479,8 +476,8 @@ export class AutofixService {
       }
       const canWrite = await this.github.hasPullRequestWritePermission(
         {
-          owner,
-          name,
+          owner: repository.owner,
+          name: repository.name,
           authorLogin: feedback.author.login,
         },
         credentialScope

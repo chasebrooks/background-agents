@@ -8,13 +8,16 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
 import { listAutomationCommands } from "../../src/autofix/automation-command";
 import { AutomationStore, type AutomationRow } from "../../src/db/automation-store";
+import { GitHubAutomationStore } from "../../src/db/github-automation-store";
 import { cleanD1Tables } from "./cleanup";
 import { seedActiveUser } from "./helpers";
 
-const REPOSITORY = { repo_owner: "acme", repo_name: "widgets", repo_id: 99, base_branch: null };
+const WIDGETS = { repo_owner: "acme", repo_name: "widgets", repo_id: 99, base_branch: null };
 
 describe("the GitHub command automations Autofix leaves comments to", () => {
   let store: AutomationStore;
+  const commands = (repositoryId: string) =>
+    listAutomationCommands(new GitHubAutomationStore(env.DB), repositoryId);
 
   beforeEach(async () => {
     await cleanD1Tables();
@@ -25,8 +28,8 @@ describe("the GitHub command automations Autofix leaves comments to", () => {
   async function commentAutomation(
     id: string,
     conditions: TriggerCondition[],
-    overrides: Partial<AutomationRow> = {},
-    repository = REPOSITORY
+    repository = WIDGETS,
+    overrides: Partial<AutomationRow> = {}
   ) {
     const now = Date.now();
     await store.create({
@@ -59,22 +62,29 @@ describe("the GitHub command automations Autofix leaves comments to", () => {
 
   it("lists the commands of the repository's enabled command automations", async () => {
     await commentAutomation("review", [buildGitHubCommandCondition("/custom-review")]);
-    await commentAutomation("disabled", [buildGitHubCommandCondition("/disabled")], { enabled: 0 });
-    await commentAutomation(
-      "elsewhere",
-      [buildGitHubCommandCondition("/elsewhere")],
-      {},
-      {
-        ...REPOSITORY,
-        repo_name: "gadgets",
-        repo_id: 100,
-      }
-    );
+    await commentAutomation("disabled", [buildGitHubCommandCondition("/disabled")], WIDGETS, {
+      enabled: 0,
+    });
     await commentAutomation("comment-text", [
       { type: "text_match", operator: "contains", value: { pattern: "deploy" } },
     ]);
 
-    expect(await listAutomationCommands(store, "Acme", "Widgets")).toEqual(["/custom-review"]);
-    expect(await listAutomationCommands(store, "acme", "none")).toEqual([]);
+    expect(await commands("99")).toEqual(["/custom-review"]);
+    expect(await commands("100")).toEqual([]);
+  });
+
+  it("follows the repository's id, not its stored name", async () => {
+    // Repository 99 was selected under an old name, which repository 100 has since taken.
+    await commentAutomation("renamed", [buildGitHubCommandCondition("/renamed")], {
+      ...WIDGETS,
+      repo_name: "old-widgets",
+    });
+    await commentAutomation("other", [buildGitHubCommandCondition("/other")], {
+      ...WIDGETS,
+      repo_id: 100,
+    });
+
+    expect(await commands("99")).toEqual(["/renamed"]);
+    expect(await commands("100")).toEqual(["/other"]);
   });
 });
